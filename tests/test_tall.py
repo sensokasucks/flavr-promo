@@ -461,3 +461,29 @@ def test_strip_remarks_are_set_to_fit_not_cut_at_two_lines(tmp_path):
         assert (f, lines, fits) == (30, 1, True)                      # short text keeps the full size
     finally:
         hosts.init(None)
+
+
+def test_host_lines_are_fitted_on_every_card_and_chunk(tmp_path):
+    """Owner 2026-12-01, "make sure it applies to the other styles and image rendering": every box a host line sits in is
+    sized to it (host_cards.fit_font) instead of cutting it: plain stream / game rows, speech bubbles, the reply note
+    (it used to stop at 190 characters), the desk card, day pictures, the recap card and the big line."""
+    from types import SimpleNamespace
+    from flavrpromo import host_cards
+    hosts.init(tmp_path / "pics")
+    try:
+        long = "The finale delivers exactly the sort of filed-in-triplicate drama this department lives for. " * 3        # ~280 characters
+        f, lines, fits = host_cards.fit_font("short", 500, 100, 30)
+        assert (f, fits) == (30, True)                                  # short stays at full size
+        f, lines, fits = host_cards.fit_font(long, 500, 200, 30)
+        assert fits and 16 < f < 30                                     # long is shrunk until it fits
+        assert host_cards.fit_font(long, 100, 40, 30)[2] is False       # no room at all: the caller cuts
+        memo = host_cards._reply("clark", long[:250], "position:static", 1250, 180)
+        assert long[:200].strip() in memo.replace("&#x27;", "'") and "…" not in memo       # the whole reply, no 190-character cut
+        assert "…" in host_cards._reply("clark", long, "position:static", 300, 60)         # only a hopeless one is cut
+        day = host_cards.day("colette", SimpleNamespace(start=__import__("datetime").date(2026, 11, 22), days=[[]], tz=None, recap=False),
+                             0, lambda u: "", long)
+        assert "font-size:22px;border:5px solid #f72ca2\">The finale" not in day          # a long day line is set smaller than 22px
+        desk = host_cards.desk("clark", long, long, "See you Monday and have a great week everybody, from all of us here")
+        assert long[:60] in desk and "font-size:28px;line-height:1.5" not in desk
+    finally:
+        hosts.init(None)
