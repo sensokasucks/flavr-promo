@@ -201,3 +201,61 @@ async def test_the_builders_game_box_and_a_remark_about_the_game(tmp_path):
             assert kept["about"] == "game" and kept["hint"] == "" and "found" not in kept and "found_q" not in kept
     finally:
         hosts.init(None)
+
+
+async def test_the_builders_collab_box(tmp_path):
+    """Owner 2026-12-01: "can i set those collabs in the stack editor as well?" A stream chunk offers the
+    streams that overlapped it (start and end times may differ) as tick boxes plus a tag box; saving links
+    them through flavrpromo/collabs.py like the Collabs page, and the preview shows the gold tag."""
+    from flavrpromo import collabs
+    hosts.init(tmp_path / "pics")
+    store = world()
+    lulu, sen = store.person("Lulu")["id"], store.person("Sensoka")["id"]
+    at = ts(2026, 11, 19, 15)                         # Thursday: Lulu 3-5 PM, Sensoka joins at 4:30 until 7
+    sid = store.start_session(lulu, at, platforms=["youtube"], title=TITLE)
+    store.update_session(sid, ended_at=at + 7200)
+    s2 = store.start_session(sen, at + 5400, platforms=["youtube"], title="Brick time")
+    store.update_session(s2, ended_at=at + 4 * 3600)
+    poster = _poster(tmp_path, store)
+    store.put("hosts_only", "colette")
+    async with _client(poster, article_editor.add_routes, tall_page.add_routes) as c:
+        await c.get("/settings/article?group=flavr&which=week")
+        dkey = article_editor.draft_key("flavr", "week")
+        p = poster.store.get(dkey)
+        week, _ = await article_editor._article(poster, p)
+        day = next(i for i, d in enumerate(week.days) if any(t.title == TITLE for t in d))
+        data = {"d": dkey, "action": "add_recipe", "recipe": "day", "recipe_day": str(day),
+                **{f"on_{s['id']}": "1" for s in p["sections"]}}
+        await c.post("/settings/article", data=data, allow_redirects=False)
+        chunks = poster.store.get(dkey)["talls"]["tall1"]["chunks"]
+        cid = next(x["id"] for x in chunks if x["type"] == "stream" and tall_page.tall._tile_of(x["ref"], week)[1].title == TITLE)
+
+        async def build(action, **extra):
+            r = await c.post("/settings/tall", data={"d": dkey, "t": "tall1", "action": action, **extra}, allow_redirects=False)
+            assert r.status == 303, await r.text()
+            return r.headers["Location"]
+
+        page = await (await c.get(f"/settings/tall?d={dkey}&t=tall1")).text()
+        mine = page.split(f'name="{cid}__collab_tags"')[0]
+        assert "not marked as a collab" in mine and f'value="{sen}:{int(at + 5400)}"' in mine and "Brick time" in mine
+        loc = await build(f"collab:{cid}")
+        assert "Tick%20a%20stream" in loc and store.collab_near(lulu, at, 60) is None
+        loc = await build(f"collab:{cid}", **{f"{cid}__collab_with": f"{sen}:{int(at + 5400)}",
+                                             f"{cid}__collab_tags": "TofuIchigo twitch.tv/tofuichigo"})
+        row = store.collab_near(lulu, at, 60)
+        assert "Saved%20the%20collab" in loc and row["state"] == "confirmed"
+        assert [m["name"] for m in store.collabs_in_link(row["link"])] == ["Lulu", "Sensoka"]
+        assert collabs.names(row["partners"]) == ["Sensoka", "TofuIchigo"]
+        page = await (await c.get(f"/settings/tall?d={dkey}&t=tall1")).text()
+        assert "🤝 with Sensoka and TofuIchigo" in page and "TofuIchigo https://twitch.tv/tofuichigo" in page
+        await c.get(f"/settings/tall/picture?d={dkey}&t=tall1")
+        assert "COLLAB · with Sensoka and TofuIchigo" in poster.shooter.docs[-1]
+        # unticked: Sensoka leaves, the tag stays
+        await build(f"collab:{cid}", **{f"{cid}__collab_tags": "TofuIchigo"})
+        row = store.collab_near(lulu, at, 60)
+        assert [m["name"] for m in store.collabs_in_link(row["link"])] == ["Lulu"]
+        assert collabs.names(row["partners"]) == ["TofuIchigo"]
+        # Not a collab: the hand-made row goes
+        loc = await build(f"uncollab:{cid}")
+        assert "isn%27t%20marked" in loc or "isn't%20marked" in loc
+        assert store.collab_near(lulu, at, 60) is None
