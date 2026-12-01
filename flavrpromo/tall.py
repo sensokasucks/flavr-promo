@@ -548,6 +548,31 @@ def _card(t: Any, ctx: Dict[str, Any], w: int, k: int) -> str:
             f'overflow:hidden">{_e((t.title or t.game or "")[:90])}</div></div>')
 
 
+REMARK_MIN = 18                      # px: the smallest a strip's remark is set before it is cut short or the title line gives way
+LINE_H = 1.25                        # line height (times the font size) used when estimating how much text a box holds
+
+
+def _fit_remark(text: str, col_w: float, room: float, fs: int) -> Tuple[int, int, bool]:
+    """How a strip's remark fits its text column (owner 2026-12-01: "it's cutting off the host commentary"): the font size
+    (px, from ``fs`` down to REMARK_MIN), the number of lines it takes there, and whether it all fits in ``room`` px of
+    height. ``col_w``: the column's width in px. The estimate is rough (DejaVu averages about 0.58 em per letter, plus
+    slack for words that wrap early); when nothing fits, the result is REMARK_MIN with as many lines as ``room`` holds."""
+    n = len(text)
+    for f in range(fs, REMARK_MIN - 1, -1):
+        lines = max(1, math.ceil(n * f * 0.62 / max(60.0, col_w)))
+        if lines * f * LINE_H <= room:
+            return f, lines, True
+    return REMARK_MIN, max(1, int(room // (REMARK_MIN * LINE_H))), False
+
+
+def _strip_remark(text: str, col_w: float, room: float, fs: int, th: Dict[str, str]) -> str:
+    """The remark's quote box: sized by ``_fit_remark`` and clamped to the lines it was given (so it only ever ends in
+    "…" when even the smallest type does not fit; ``_strip_row`` then drops the title line first to make room)."""
+    f, lines, _ = _fit_remark(text, col_w, room, fs)
+    return (f'<div style="margin-top:4px;font-size:{f}px;line-height:{LINE_H};font-weight:700;display:-webkit-box;'
+            f'-webkit-line-clamp:{lines};-webkit-box-orient:vertical;overflow:hidden">“{_e(text)}”</div>')
+
+
 def _strip_row(c: Dict[str, Any], ctx: Dict[str, Any], h: int, t: Any, day_i: int, box: str) -> str:
     """A stream chunk in the "strip" look (see the docstring): one coloured strip in a box ``h`` px tall.
     ``ctx["strip_k"]`` = how many strips came before in the stack (set by ``document``): it picks the colour and
@@ -573,16 +598,22 @@ def _strip_row(c: Dict[str, Any], ctx: Dict[str, Any], h: int, t: Any, day_i: in
            f'background:#fff;box-shadow:3px 6px 14px #0008"><div style="width:100%;height:100%;background:#2a1026 center/cover '
            f'no-repeat;{bg}"></div>{badges}</div>' if shown(c, "thumb") else "")
     place = " · ".join(x for x in ((week.day_name(day_i),) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
+    # the text column's width and the height its lines share: the remark is set as large as fits (``_fit_remark``);
+    # if it does not fit beside the title line, the title line (also on the picture and the VOD) gives way
+    col_w = width - 32 - 36 - (fs * 5.8 if chip else 0) - (min(460, int((sh - 26) * 16 / 9)) if pic else 0)
+    room = sh - 16 - 4 - ((fs + 4) * LINE_H if shown(c, "name") else 0) - ((fs - 6) * LINE_H if place else 0)
+    said = str(c.get("line") or "") if shown(c, "line") else ""
+    show_title = bool(shown(c, "title") and title)
+    if said and show_title and not _fit_remark(said, col_w, room - (fs - 4) * LINE_H, fs - 4)[2]:
+        show_title = False
     text = ((f'<div style="font-size:{fs + 4}px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
              f'{_e(t.name)}<span style="font-size:{fs - 4}px;font-weight:700;opacity:.7"> · {_e(length)}</span></div>'
              if shown(c, "name") else "")
             + (f'<div style="font-size:{fs - 6}px;font-weight:800;opacity:.75;white-space:nowrap;overflow:hidden;'
                f'text-overflow:ellipsis">{_e(place)}</div>' if place else "")
             + (f'<div style="font-size:{fs - 4}px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
-               f'{_e(title)}</div>' if shown(c, "title") and title else "")
-            + (f'<div style="margin-top:4px;font-size:{fs - 4}px;font-weight:700;display:-webkit-box;-webkit-line-clamp:2;'
-               f'-webkit-box-orient:vertical;overflow:hidden">“{_e(c["line"])}”</div>'
-               if shown(c, "line") and c.get("line") else ""))
+               f'{_e(title)}</div>' if show_title else "")
+            + (_strip_remark(said, col_w, room - ((fs - 4) * LINE_H if show_title else 0), fs - 4, th) if said else ""))
     inner = chip + ((f'<div style="flex:1;min-width:0">{text}</div>' + pic) if flip else (pic + f'<div style="flex:1;min-width:0">{text}</div>'))
     pal = _strip_colours(ctx)
     tilt = 0.0 if clark else (-0.6 if flip else 0.5)
@@ -703,8 +734,10 @@ def _game_strip(c: Dict[str, Any], ctx: Dict[str, Any], h: int, g: str, row: Dic
                f'{_e(meta)}</div>' if meta else "")
             + (f'<div style="font-size:{fs - 7}px;font-weight:900;letter-spacing:2px;text-transform:uppercase;color:{th["accent"]}">'
                f'{_e(genre)}</div>' if shown(c, "genre") and genre else "")
-            + (f'<div style="margin-top:4px;font-size:{fs - 4}px;font-weight:700;display:-webkit-box;-webkit-line-clamp:2;'
-               f'-webkit-box-orient:vertical;overflow:hidden">“{_e(c["line"])}”</div>' if shown(c, "line") and c.get("line") else "")
+            + (_strip_remark(str(c["line"]), width - 48 - 22 - (fs * 6.6 if pill else 0),
+                             sh - 16 - 4 - (fs + 8) * LINE_H - ((fs - 6) * LINE_H if meta else 0)
+                             - ((fs - 7) * LINE_H if shown(c, "genre") and genre else 0), fs - 4, th)
+               if shown(c, "line") and c.get("line") else "")
             + '</div>')
     pal = _strip_colours(ctx)
     tilt = 0.0 if clark else (-0.6 if flip else 0.5)

@@ -435,3 +435,29 @@ def test_the_other_article_styles_are_native_chunks(tmp_path):
         assert "FILED BY CLARK" not in tall.document([tall.new_chunk("header", [], size=1)], dict(ctx, host="clark"))
     finally:
         hosts.init(None)
+
+
+def test_strip_remarks_are_set_to_fit_not_cut_at_two_lines(tmp_path):
+    """Owner 2026-12-01: "the daily breakdown stack builder is cutting off the host commentary". A strip's remark used to be
+    clamped to two lines ("…"); now its type is sized to the room, the title line gives way when that is not enough, and
+    only a remark too long for even the smallest type is still cut."""
+    hosts.init(tmp_path / "pics")
+    from types import SimpleNamespace
+    try:
+        t = SimpleNamespace(name="Amanda", game="Game", title="A long stream title here", at=1700000000, end=1, kind="past", thumb="",
+                            avatar="", length=3600, platforms=["youtube"], person_id=1, url="", links={})
+        week = SimpleNamespace(days=[[t]], day_name=lambda i: "SUN", tz=None)
+        ctx = {"host": "clark", "week": week, "img": lambda u: "", "notes": [], "facts": {}, "heading": "H", "range": "R", "seed": 1, "pins": {}}
+        mk = lambda said: tall.document([tall.new_chunk("stream", [], size=1, look="strip", ref="d0:0", line=said)], ctx)
+        short = mk("A short one.")
+        assert "-webkit-line-clamp:1" in short and "A long stream title here" in short           # one line, the title stays
+        mid = mk("Even amidst the heavy battle-lore and those long early morning hours, the finale delivers drama.")
+        assert "drama.”" in mid and "A long stream title here" in mid           # all of it, the title line still there
+        long = mk("word " * 40)
+        assert "A long stream title here" not in long                 # no room beside it: the title line gives way to the remark
+        f, lines, fits = tall._fit_remark("word " * 40, 560, 60, 30)
+        assert fits is False and f == tall.REMARK_MIN and lines == int(60 // (tall.REMARK_MIN * tall.LINE_H))     # too long for any size: cut
+        f, lines, fits = tall._fit_remark("short", 560, 100, 30)
+        assert (f, lines, fits) == (30, 1, True)                      # short text keeps the full size
+    finally:
+        hosts.init(None)
