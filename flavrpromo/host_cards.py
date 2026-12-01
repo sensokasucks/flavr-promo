@@ -28,8 +28,9 @@ preview (flavrpromo/bot.py).
 from __future__ import annotations
 
 import html
+import math
 from datetime import timedelta
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Tuple
 
 from . import hosts
 from .render import COVER_H, COVER_W, DAY_MAX, _plats, clock, cover_people, cover_stats, hm, logo_data_url, tile_layout
@@ -53,6 +54,20 @@ def _doc(body_style: str, inner: str) -> str:
     return f"<!doctype html><html><head><meta charset=utf-8><style>{BASE}</style></head><body style=\"{body_style}\">{inner}</body></html>"
 
 
+def fit_font(text: str, width: float, room: float, size: int, lo: int = 16, lh: float = 1.3) -> Tuple[int, int, bool]:
+    """How ``text`` fits a box (owner 2026-12-01: host lines were being cut off): (font px from ``size`` down to ``lo``, the lines it
+    takes there, whether it all fits). ``width`` / ``room``: the text area's width and height in px; ``lh``: the line height
+    (times the font size). A rough estimate (DejaVu averages about 0.62 em a letter, 0.66 used for safety, bold and with words wrapping early);
+    when nothing fits the result is ``lo`` with as many lines as ``room`` holds. Used by tall.py's chunks and by the cards
+    below that box a host line (day bubbles, the desk card, the recap card)."""
+    n = len(text or "")
+    for f in range(size, lo - 1, -1):
+        lines = max(1, math.ceil(n * f * 0.66 / max(60.0, width)))
+        if lines * f * lh <= room:
+            return f, lines, True
+    return lo, max(1, int(room // (lo * lh))), False
+
+
 def _fit(text: str, size: int) -> int:
     """The font size (px) for a host line in a box drawn for ``size`` px: a long line (the settings
     page's Chattiness "chatty", or the owner's own text up to kobold.MAX_CHARS) is set smaller so it
@@ -61,25 +76,30 @@ def _fit(text: str, size: int) -> int:
     return size if n <= 260 else int(size * 0.88) if n <= 360 else int(size * 0.78)
 
 
-def _reply(key: str, text: str, style: str) -> str:
+def _reply(key: str, text: str, style: str, box_w: int = 900, box_h: int = 130) -> str:
     """Banter (owner 2026-11-22): host ``key``'s short answer, drawn on the OTHER host's opener card in
     ``key``'s own look: a taped sticky note for Colette, a cream memo slip for Clark, each with their
-    head. ``style``: where it sits (absolute position and width). "" when there is no reply."""
+    head. ``style``: where it sits (absolute position and width). "" when there is no reply.
+    ``box_w`` / ``box_h``: the note's width and the height it may take (px): the type is sized down from 22 px so the whole
+    reply fits (``fit_font``); only a reply too long even for 14 px is cut, with "…" (it used to be cut at 190 characters)."""
     if not text or key not in hosts.HOSTS:
         return ""
     head = hosts.data_url(key, "head") or hosts.data_url(key, "chibi_head")
     face = (f'<img src="{head}" style="width:84px;height:84px;border-radius:50%;object-fit:cover;flex:none;'
             f'border:4px solid #fff;box-shadow:0 3px 8px #0006">') if head else ""
     name = hosts.HOSTS[key]["name"].split()[0]
-    words = _e(text if len(text) <= 190 else text[:190].rsplit(" ", 1)[0] + "…")
+    fs, lines, fits = fit_font(text, box_w - 84 - 16 - 56, box_h - 28 - 20, 22, 14, 1.3)
+    if not fits:                                # too long for any size: cut it where the room ends
+        text = text[:int(lines * (box_w - 156) / (fs * 0.62))].rsplit(" ", 1)[0] + "…"
+    words = _e(text)
     if key == "clark":
         return (f'<div class=serif style="position:absolute;{style};display:flex;gap:16px;align-items:center;background:#f4ead8;'
-                f'color:#2b1d12;border-left:8px solid #e0782e;padding:12px 20px;font-size:22px;line-height:1.3;'
+                f'color:#2b1d12;border-left:8px solid #e0782e;padding:12px 20px;font-size:{fs}px;line-height:1.3;'
                 f'box-shadow:4px 6px 14px #0007;transform:rotate(-1deg)">{face}<div><div style="font-size:15px;'
                 f'letter-spacing:2px;color:#8a5a33">MEMO FROM {_e(name.upper())}</div>{words}</div></div>')
     return (f'<div style="position:absolute;{style};display:flex;gap:16px;align-items:center;background:#ff9ad5;color:#2a1026;'
             f'font-family:\'DejaVu Sans\',sans-serif;'       # her own type, also on Clark's serif report
-            f'padding:12px 20px;font-size:22px;line-height:1.3;font-weight:700;box-shadow:4px 6px 14px #0007;'
+            f'padding:12px 20px;font-size:{fs}px;line-height:1.3;font-weight:700;box-shadow:4px 6px 14px #0007;'
             f'transform:rotate(1.2deg)">{face}<div><div style="font-size:15px;letter-spacing:2px;color:#7a1050">'
             f'{_e(name.upper())} SAYS</div>{words}</div></div>')
 
@@ -127,7 +147,7 @@ def opener(key: str, heading: str, range_text: str, line: str, notes: List[Dict[
                  f'<div style="font-size:{_fit(line, 30)}px;line-height:1.45;margin-top:22px">{_e(line)}</div>'
                  f'<table style="margin-top:26px;font-size:24px;border-collapse:collapse;width:100%">{table}</table>'
                  # the other host's answer: stuck on the bottom of the report, left of the "board follows" line
-                 f'{_reply(reply_key, reply, "left:36px;bottom:22px;width:" + str(width - 400) + "px")}'
+                 f'{_reply(reply_key, reply, "left:36px;bottom:22px;width:" + str(width - 400) + "px", width - 400, 130)}'
                  f'<div style="position:absolute;right:40px;bottom:30px;font-size:21px;color:#8a5a33;font-style:italic">'
                  f'{"The week\'s board follows. — C." if preview else "The full board follows. — C."}</div></div>')
         return _doc("background:linear-gradient(135deg,#1c130d,#3a2416 70%,#4a2a14);color:#f3e6d3", inner)
@@ -146,7 +166,7 @@ def opener(key: str, heading: str, range_text: str, line: str, notes: List[Dict[
              f'<div class=bub style="left:{left}px;top:170px;width:{width}px;border:5px solid #f72ca2;'
              f'font-size:{_fit(line, 30)}px">{_e(line)}</div>'
              # the other host's answer sits under the sticky notes; the "next picture" line moves below it
-             f'{stickies}{_reply(reply_key, reply, f"left:{left + 20}px;top:706px;width:{width - 60}px")}'
+             f'{stickies}{_reply(reply_key, reply, f"left:{left + 20}px;top:706px;width:{width - 60}px", width - 60, 112)}'
              f'<div style="position:absolute;left:{left + 20}px;top:{828 if reply else 790}px;font-size:{22 if reply else 24}px;color:#ddd">'
              f'{"This week\'s board in the next picture ↓ &nbsp; See you there!!" if preview else "Full board in the next picture ↓ &nbsp; My notes at the end!"}</div>')
     return _doc("background:linear-gradient(135deg,#1b1018,#3d1233 60%,#2a0f2a);color:#fff", inner)
@@ -161,11 +181,14 @@ def desk(key: str, highlight: str, nudge: str, signoff: str, kind: str = "desk",
         left = 700 if pic else 60
         img = f'<img src="{pic}" style="position:absolute;left:0;top:0;width:700px;height:900px;object-fit:cover;object-position:top;{fx}">' if pic else ""
         text = "<br><br>".join(_e(x) for x in (highlight, nudge) if x)
+        # the paper's type is sized to its room (590 - 80 px of padding wide, about 560 px tall above the sign-off)
+        tfs = fit_font(highlight + nudge + " " * 40, 1600 - left - 70 - 60 - 80, 540, 28, 17, 1.5)[0]
         inner = (f'{img}<div style="position:absolute;left:{left}px;top:0;right:0;height:900px;background:linear-gradient(135deg,#2a1c12,#3b2416)"></div>'
                  f'<div class=serif style="position:absolute;left:{left + 70}px;top:60px;font-size:30px;color:#e0782e">Closing notes</div>'
                  f'<div class=serif style="position:absolute;left:{left + 70}px;top:120px;right:60px;background:#f4ead8;color:#2b1d12;'
-                 f'padding:34px 40px;font-size:28px;line-height:1.5;box-shadow:0 10px 30px #000a;border-radius:4px">{text}</div>'
-                 f'<div class=serif style="position:absolute;right:80px;bottom:90px;font-size:34px;color:#e0b07a;font-style:italic">'
+                 f'padding:34px 40px;font-size:{tfs}px;line-height:1.5;box-shadow:0 10px 30px #000a;border-radius:4px">{text}</div>'
+                 f'<div class=serif style="position:absolute;left:{left + 70}px;right:80px;text-align:right;bottom:90px;'
+                 f'font-size:{fit_font(signoff, 1600 - left - 150, 110, 34, 18, 1.2)[0]}px;color:#e0b07a;font-style:italic">'
                  f'{_e(signoff)}</div>')
         return _doc("background:#1c130d", inner)
     left = 960 if pic else 60
@@ -174,7 +197,8 @@ def desk(key: str, highlight: str, nudge: str, signoff: str, kind: str = "desk",
            f'background:linear-gradient(90deg,#1b101800,#2a1026 12%)"></div>') if pic else ""
     inner = (f'{img}<div style="position:absolute;left:{left + 30}px;top:50px;font-size:26px;color:#f8cf33;font-weight:800;'
              f'letter-spacing:2px">FROM COLETTE\'S DESK</div>'
-             f'<div class=bub style="left:{left}px;top:110px;right:40px;font-size:27px;border:5px solid #f72ca2">{_e(highlight)}</div>'
+             f'<div class=bub style="left:{left}px;top:110px;right:40px;font-size:{fit_font(highlight, 1560 - left - 74, 390 - 74, 27, 16)[0]}px;'
+             f'border:5px solid #f72ca2">{_e(highlight)}</div>'
              + (f'<div class=note style="left:{left + 40}px;top:520px;right:60px;transform:rotate(-2deg);font-size:22px">'
                 f'To do for next time:<br>☐ {_e(nudge)}</div>' if nudge else "")
              + f'<div style="position:absolute;left:{left + 40}px;top:770px;font-size:24px;color:#ddd;font-style:italic">'
@@ -195,6 +219,12 @@ DAY_LAYOUTS = {"wall": "Pinned wall (every stream the same size)",
                "columns": "Two columns of colour strips (busy days)",
                "zigzag": "Zigzag colour strips (bigger pictures)",
                "cards": "Colour cards (time on top, title under)"}
+
+
+def _day_fs(line: str, size: int, width: int) -> int:
+    """The font size of a day card's host line in its side column: ``size`` px, smaller for a long line so it stays inside
+    the card (the bubble grows upward from above the chibi, about 340 px of room; ``width``: the text's width)."""
+    return fit_font(line, width, 280 if size == 22 else 270, size, 14, 1.32)[0]
 
 
 def day(key: str, week: Any, i: int, img: Callable[[str], str], line: str = "", chibi_kind: str = "",
@@ -247,7 +277,7 @@ def day(key: str, week: Any, i: int, img: Callable[[str], str], line: str = "", 
         side = (f'<img src="{pic}" style="position:absolute;right:30px;bottom:40px;width:{DAY_HOST_W - 20}px;height:380px;'
                 f'object-fit:contain;object-position:bottom;{fx}">' if pic else "")
         say = (f'<div class=serif style="position:absolute;right:30px;bottom:{440 if pic else 60}px;width:{DAY_HOST_W - 20}px;'
-               f'background:#f4ead8;color:#2b1d12;padding:18px 20px;font-size:22px;line-height:1.4;border-radius:4px;'
+               f'background:#f4ead8;color:#2b1d12;padding:18px 20px;font-size:{fit_font(line, 240, 270, 22, 14, 1.4)[0]}px;line-height:1.4;border-radius:4px;'
                f'box-shadow:0 8px 20px #0009;font-style:italic">{_e(line)}<div style="text-align:right;margin-top:6px">— C.</div></div>'
                if line else "")
         inner = (f'<style>{css}</style>'
@@ -280,7 +310,7 @@ def day(key: str, week: Any, i: int, img: Callable[[str], str], line: str = "", 
            "display:inline-flex;align-items:center;justify-content:center}.po i .plat+.plat{right:34px}")
     side = (f'<img src="{pic}" style="position:absolute;right:30px;bottom:30px;width:{DAY_HOST_W - 20}px;height:380px;'
             f'object-fit:contain;object-position:bottom;{fx}">' if pic else "")
-    say = (f'<div class=bub style="right:30px;bottom:{420 if pic else 60}px;width:{DAY_HOST_W - 10}px;font-size:22px;'
+    say = (f'<div class=bub style="right:30px;bottom:{420 if pic else 60}px;width:{DAY_HOST_W - 10}px;font-size:{_day_fs(line, 22, 216)}px;'
            f'border:5px solid #f72ca2">{_e(line)}</div>' if line else "")
     inner = (f'<style>{css}</style><img src="{logo_data_url()}" style="position:absolute;left:40px;top:30px;height:66px">'
              f'<div style="position:absolute;left:270px;top:32px;font-size:52px;font-weight:900;letter-spacing:3px">'
@@ -302,7 +332,7 @@ def _skin(key: str, date: Any, n_word: str, pic: str, line: str, fx: str = "") -
         side = (f'<img src="{pic}" style="position:absolute;right:30px;bottom:40px;width:{DAY_HOST_W - 20}px;height:380px;'
                 f'object-fit:contain;object-position:bottom;{fx}">' if pic else "")
         say = (f'<div class=serif style="position:absolute;right:30px;bottom:{440 if pic else 60}px;width:{DAY_HOST_W - 20}px;'
-               f'background:#f4ead8;color:#2b1d12;padding:18px 20px;font-size:22px;line-height:1.4;border-radius:4px;'
+               f'background:#f4ead8;color:#2b1d12;padding:18px 20px;font-size:{fit_font(line, 240, 270, 22, 14, 1.4)[0]}px;line-height:1.4;border-radius:4px;'
                f'box-shadow:0 8px 20px #0009;font-style:italic">{_e(line)}<div style="text-align:right;margin-top:6px">— C.</div></div>'
                if line else "")
         return {"body": "background:linear-gradient(135deg,#1c130d,#3a2416 70%,#4a2a14);color:#f3e6d3",
@@ -321,7 +351,7 @@ def _skin(key: str, date: Any, n_word: str, pic: str, line: str, fx: str = "") -
                         "letter-spacing:3px;padding:6px 14px;transform:rotate(-6deg);background:#f4ead8cc}")}
     side = (f'<img src="{pic}" style="position:absolute;right:30px;bottom:30px;width:{DAY_HOST_W - 20}px;height:380px;'
             f'object-fit:contain;object-position:bottom;{fx}">' if pic else "")
-    say = (f'<div class=bub style="right:30px;bottom:{420 if pic else 60}px;width:{DAY_HOST_W - 10}px;font-size:22px;'
+    say = (f'<div class=bub style="right:30px;bottom:{420 if pic else 60}px;width:{DAY_HOST_W - 10}px;font-size:{_day_fs(line, 22, 216)}px;'
            f'border:5px solid #f72ca2">{_e(line)}</div>' if line else "")
     return {"body": "background:linear-gradient(135deg,#1b1018,#3d1233 60%,#2a0f2a);color:#fff",
             "head": (f'<img src="{logo_data_url()}" style="position:absolute;left:40px;top:30px;height:66px">'
@@ -670,8 +700,8 @@ def recap(key: str, r: Dict[str, Any], chibi_main: bool = False) -> str:
         for i, (a, b, c) in enumerate(notes))
     img = (f'<img src="{pic}" style="position:absolute;right:30px;bottom:0;height:640px;max-width:380px;'
            f'object-fit:contain;object-position:bottom">' if pic else "")
-    sign = (f'<div style="position:absolute;left:60px;top:800px;font-size:26px;color:#f8cf33;font-weight:700;'
-            f'font-style:italic;max-width:1050px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
+    sign = (f'<div style="position:absolute;left:60px;top:800px;color:#f8cf33;font-weight:700;'
+            f'font-style:italic;max-width:1050px;font-size:{fit_font(str(r["signoff"]), 1050, 90, 26, 16, 1.2)[0]}px">'
             f'“{_e(r["signoff"])}”</div>' if r.get("signoff") else "")
     inner = (f'<img src="{logo_data_url()}" style="position:absolute;left:40px;top:30px;height:66px">'
              f'<div style="position:absolute;left:270px;top:32px;font-size:50px;font-weight:900;letter-spacing:3px">'
@@ -686,7 +716,8 @@ def recap(key: str, r: Dict[str, Any], chibi_main: bool = False) -> str:
              f'<b style="display:block;margin-top:8px;font-size:30px;font-weight:900">{_e(r.get("name"))}</b>'
              f'<span style="display:block;color:#c21c80;font-weight:700;font-size:21px;white-space:nowrap;overflow:hidden;'
              f'text-overflow:ellipsis">{_e(r.get("title"))}</span></div>'
-             f'<div class=bub style="left:770px;top:200px;width:{430 if pic else 780}px;border:5px solid #f72ca2;font-size:33px;'
+             f'<div class=bub style="left:770px;top:200px;width:{430 if pic else 780}px;border:5px solid #f72ca2;'
+             f'font-size:{fit_font(str(r.get("line") or ""), (430 if pic else 780) - 82, 390 - 74, 33, 17)[0]}px;'
              f'padding:32px 36px">'
              f'{_e(r.get("line"))}</div>'
              f'<div style="position:absolute;left:70px;top:610px;width:{1140 if pic else 1460}px;display:flex;gap:26px">{stickies}</div>'

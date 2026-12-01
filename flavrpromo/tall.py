@@ -304,20 +304,42 @@ def _accent(who: str, ctx: Dict[str, Any]) -> str:
     return th["accent"] if who == ctx["host"] else th["gold"]
 
 
-def _bubble(text: str, th: Dict[str, str], accent: str, extra: str = "") -> str:
+def _bubble(text: str, th: Dict[str, str], accent: str, extra: str = "", col_w: float = 0, room: float = 0, fs: int = 32) -> str:
+    """A host's speech bubble. With ``col_w`` / ``room`` (px: the width and height the bubble may take, border and padding
+    included) its type is sized down from ``fs`` so the whole line fits (``_fit_remark``); without them it is ``fs`` px."""
     if not text:
         return ""
+    if col_w and room:
+        fs = _fit_remark(text, col_w - 78, room - 62, fs, 18)[0]
     return (f'<div style="background:{th["paper"]};color:{th["ink"]};border:5px solid {accent};border-radius:30px;'
-            f'padding:26px 34px;font-size:32px;line-height:1.32;font-weight:700;box-shadow:0 8px 26px #0007;{extra}">'
+            f'padding:26px 34px;font-size:{fs}px;line-height:1.32;font-weight:700;box-shadow:0 8px 26px #0007;{extra}">'
             f'{_e(text)}</div>')
 
 
-def _remark(c: Dict[str, Any], th: Dict[str, str], f: float) -> str:
-    """The host's remark under a stream / game chunk (when "line" is ticked and there is one)."""
+def _remark(c: Dict[str, Any], th: Dict[str, str], f: float, col_w: float = 0, room: float = 0) -> str:
+    """The host's remark under a stream / game chunk (when "line" is ticked and there is one). ``col_w`` / ``room``: the
+    width and the height left for it in the text column; its type is sized down so the whole remark fits (``_fit_remark``)."""
     if not (shown(c, "line") and c.get("line")):
         return ""
-    return (f'<div style="margin-top:{int(12 * f)}px;font-size:{int(26 * f)}px;font-weight:700;color:{th["accent"]}">'
+    size = int(26 * f)
+    if col_w and room:
+        size = _fit_remark(str(c["line"]), col_w, room - int(12 * f), size, 17)[0]
+    return (f'<div style="margin-top:{int(12 * f)}px;font-size:{size}px;font-weight:700;color:{th["accent"]}">'
             f'“{_e(c["line"])}”</div>')
+
+
+def _room_of(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> int:
+    """The width (px) a chunk keeps free at its right end for its host picture (0 when it has none)."""
+    fig = figure(c, ctx, h)
+    return fig["room"] if fig else 0
+
+
+def _note_comment(said: str, col_w: float, room: float) -> str:
+    """The host's comment under a highlight note (sticky-note look): 19 px, smaller for a long one so all of it shows
+    (``_fit_remark``), cut only when even the smallest size has no room."""
+    f, lines, _ = _fit_remark(said, col_w, room, 19, 14)
+    return (f'<div style="margin-top:6px;font-size:{f}px;line-height:{LINE_H};font-style:italic;font-weight:700;display:-webkit-box;'
+            f'-webkit-line-clamp:{lines};-webkit-box-orient:vertical;overflow:hidden">“{_e(said)}”</div>')
 
 
 def _side_host(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
@@ -552,17 +574,11 @@ REMARK_MIN = 18                      # px: the smallest a strip's remark is set 
 LINE_H = 1.25                        # line height (times the font size) used when estimating how much text a box holds
 
 
-def _fit_remark(text: str, col_w: float, room: float, fs: int) -> Tuple[int, int, bool]:
-    """How a strip's remark fits its text column (owner 2026-12-01: "it's cutting off the host commentary"): the font size
-    (px, from ``fs`` down to REMARK_MIN), the number of lines it takes there, and whether it all fits in ``room`` px of
-    height. ``col_w``: the column's width in px. The estimate is rough (DejaVu averages about 0.58 em per letter, plus
-    slack for words that wrap early); when nothing fits, the result is REMARK_MIN with as many lines as ``room`` holds."""
-    n = len(text)
-    for f in range(fs, REMARK_MIN - 1, -1):
-        lines = max(1, math.ceil(n * f * 0.62 / max(60.0, col_w)))
-        if lines * f * LINE_H <= room:
-            return f, lines, True
-    return REMARK_MIN, max(1, int(room // (REMARK_MIN * LINE_H))), False
+def _fit_remark(text: str, col_w: float, room: float, fs: int, lo: int = REMARK_MIN) -> Tuple[int, int, bool]:
+    """How a host line fits its text column (owner 2026-12-01: "it's cutting off the host commentary"): the font size
+    (px, from ``fs`` down to ``lo``), the lines it takes there, and whether it all fits in ``room`` px of height
+    (host_cards.fit_font, with this module's line height). ``col_w``: the column's width in px."""
+    return host_cards.fit_font(text, col_w, room, fs, lo, LINE_H)
 
 
 def _strip_remark(text: str, col_w: float, room: float, fs: int, th: Dict[str, str]) -> str:
@@ -757,7 +773,7 @@ def _memo(c: Dict[str, Any], ctx: Dict[str, Any], h: int, box: str) -> str:
         return (f'<div style="{box}display:flex;align-items:center;font-size:30px;color:{ctx["theme"]["gold"]}">'
                 f'Write the reply in the builder (or pick one on the article page).</div>')
     return (f'<div style="{box}display:flex;align-items:center;justify-content:center">'
-            f'{host_cards._reply(who, text, "position:static;width:1250px")}</div>')
+            f'{host_cards._reply(who, text, "position:static;width:1250px", 1250, h - 24)}</div>')
 
 
 def _desk(c: Dict[str, Any], ctx: Dict[str, Any], h: int, box: str) -> str:
@@ -779,13 +795,14 @@ def _desk(c: Dict[str, Any], ctx: Dict[str, Any], h: int, box: str) -> str:
         paper = "<br><br>".join(_e(x) for x in (line, nudge) if x)
         body = (f'<div style="font-size:{int(30 * f)}px;color:{th["accent"]}">Closing notes</div>'
                 f'<div style="margin-top:10px;background:{th["paper"]};color:{th["ink"]};padding:{int(26 * f)}px {int(34 * f)}px;'
-                f'font-size:{int(27 * f)}px;line-height:1.45;box-shadow:0 8px 24px #000a;border-radius:4px">{paper}</div>'
+                f'font-size:{_fit_remark(line + nudge + " " * 40, WIDTH - 140 - (fig["room"] if fig else 0) - 40 - 2 * int(34 * f), h - 60 - (50 if sign else 0) - 2 * int(26 * f), int(27 * f), 15)[0]}px;line-height:1.45;box-shadow:0 8px 24px #000a;border-radius:4px">{paper}</div>'
                 + (f'<div style="margin-top:12px;text-align:right;font-size:{int(32 * f)}px;color:{th["gold"]};font-style:italic">'
                    f'{_e(sign)}</div>' if sign else ""))
     else:
         note = _strip_colours(ctx)[0]
         body = (f'<div style="font-size:{int(26 * f)}px;color:{th["gold"]};font-weight:800;letter-spacing:2px">FROM COLETTE\'S DESK</div>'
-                + (_bubble(line, th, th["accent"], f"margin-top:12px;font-size:{int(27 * f)}px;padding:{int(20 * f)}px {int(30 * f)}px") if line else "")
+                + (_bubble(line, th, th["accent"], f"margin-top:12px;padding:{int(20 * f)}px {int(30 * f)}px", WIDTH - 140 - (fig["room"] if fig else 0) - 40,
+                         h - 40 - (66 if nudge else 0) - (50 if sign else 0) - 30, int(27 * f)) if line else "")
                 + (f'<div style="margin-top:16px;width:70%;background:{note};color:{th["ink"]};padding:14px 22px;'
                    f'font-size:{int(23 * f)}px;font-weight:700;transform:rotate(-2deg);box-shadow:4px 6px 14px #0008">'
                    f'To do for next time:<br>☐ {_e(nudge)}</div>' if nudge else "")
@@ -813,8 +830,10 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
         right = c.get("side") == "right" and kind == "host"
         fig = figure(c, ctx, h)                 # the picture is drawn by ``document``; here only its room
         spacer = f'<div style="width:{fig["room"]}px;flex:none"></div>' if fig else ""
+        fig_room = fig["room"] if fig else 0
         who = f'<div style="margin-top:12px;font-size:24px;color:{th["gold"]};font-weight:700">— {_e(hosts.HOSTS[key]["name"])}</div>'
-        say = (f'<div style="flex:1">{_bubble(c.get("line") or "", th, acc)}{who if c.get("line") else ""}</div>')
+        say = (f'<div style="flex:1">{_bubble(c.get("line") or "", th, acc, col_w=WIDTH - 140 - fig_room - 40, room=h - 20 - (46 if c.get("line") else 0))}'
+               f'{who if c.get("line") else ""}</div>')
         parts = [say, spacer] if right else [spacer, say]
         return (f'<div style="{box}display:flex;gap:40px;align-items:center;'
                 f'{"border-top:6px solid " + acc + ";" if kind == "footer" else ""}">{"".join(parts)}</div>')
@@ -841,7 +860,9 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
                    f'{_e(place)}</div>' if place else "")
                 + (f'<div style="font-size:{int(24 * f)}px;opacity:.85;font-style:italic;white-space:nowrap;overflow:hidden;'
                    f'text-overflow:ellipsis">{_e(title)}</div>' if shown(c, "title") and title else "")
-                + _remark(c, th, f))
+                + _remark(c, th, f, WIDTH - 140 - (th_w + 34 if shown(c, "thumb") else 0) - 34 - _room_of(c, ctx, h),
+                          h - 8 - LINE_H * ((44 * f if shown(c, "name") else 0) + (28 * f + 10 if place else 0)
+                                           + (24 * f if shown(c, "title") and title else 0))))
         return (f'<div style="{box}display:flex;gap:34px;align-items:center">{thumb}'
                 f'<div style="flex:1;min-width:0">{text}</div>{_side_host(c, ctx, h)}</div>')
     if kind == "game":
@@ -869,7 +890,9 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
                    f'letter-spacing:2px;margin-top:4px">{_e(genre)}</div>' if shown(c, "genre") and genre else "")
                 + (f'<div style="font-size:{int(23 * f)}px;opacity:.85;font-style:italic;margin-top:6px;max-height:{int(62 * f)}px;'
                    f'overflow:hidden">{_e(about)}</div>' if shown(c, "about") and about else "")
-                + _remark(c, th, f))
+                + _remark(c, th, f, WIDTH - 140 - (int(WIDTH * 0.2) + 34 if badge else 0) - 34 - _room_of(c, ctx, h),
+                          h - 18 - 1.15 * 46 * f - LINE_H * ((28 * f + 4 if meta else 0) + (24 * f + 4 if shown(c, "genre") and genre else 0))
+                          - (min(62 * f, 1.3 * 23 * f * 3) + 6 if shown(c, "about") and about else 0)))
         return (f'<div style="{box}display:flex;gap:34px;align-items:center">'
                 + (f'<div style="width:{int(WIDTH * 0.2)}px;flex:none;display:flex;flex-direction:column;align-items:flex-start;'
                    f'border-left:10px solid {th["accent"]};padding-left:18px">{badge}</div>' if badge else "")
@@ -890,8 +913,7 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
                           f'box-shadow:4px 6px 14px #0008"><div style="font-size:20px;font-weight:900;letter-spacing:1px">'
                           f'{"" if clark else "📌 "}{_e(r["label"])}</div><div style="font-size:{34 if h > 170 else 28}px;font-weight:900;'
                           f'margin-top:4px;line-height:1.1">{_e(r["value"])}</div>'
-                          + (f'<div style="margin-top:6px;font-size:19px;font-style:italic;font-weight:700;display:-webkit-box;'
-                             f'-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">“{_e(said)}”</div>' if said and h > 190 else "")
+                          + (_note_comment(said, (WIDTH - 140 - 26 * (len(rows) - 1)) / len(rows) - 40, h - 32 - 24 - 42 - 12) if said and h > 190 else "")
                           + '</div>')
             return f'<div style="{box}display:flex;gap:26px;align-items:center">{notes}</div>'
         cells = "".join(
@@ -967,8 +989,9 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
                     f'{"" if mine else "flex-direction:row-reverse;"}">{av}{bub}</div>')
         return f'<div style="position:relative;height:{h}px;overflow:hidden;padding:20px 70px">{out}</div>'
     # quote
+    qfs = _fit_remark(str(c.get("text") or "…"), WIDTH - 140 - 2 * 110, h - 20, 50 if h > 200 else 42, 22)[0]      # the marks take ~110 px each
     return (f'<div style="{box}display:flex;align-items:center;justify-content:center;text-align:center;font-size:'
-            f'{50 if h > 200 else 42}px;font-weight:900;line-height:1.25;color:{th["gold"]}">'
+            f'{qfs}px;font-weight:900;line-height:1.25;color:{th["gold"]}">'
             f'<span style="color:{th["accent"]};font-size:90px;margin-right:16px">“</span>{_e(c.get("text") or "…")}'
             f'<span style="color:{th["accent"]};font-size:90px;margin-left:16px">”</span></div>')
 
