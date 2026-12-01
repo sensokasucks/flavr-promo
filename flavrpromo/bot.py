@@ -1234,7 +1234,10 @@ class PromoBot(discord.Client):
             off = week.value if week else -1
             # by hand: YouTube is asked about everyone, not only people the free checks saw active
             added = await bot.calendar.ensure_backfill(bot.calendar.week_of(off), force=True, everyone=True)
-            await inter.followup.send(f"Found {added} stream(s) the bot hadn't seen. Twitch keeps past broadcasts "
+            # streams the watcher saw on one platform that the lists show on another too (Watcher._add_missed)
+            filled = getattr(getattr(bot, "watcher", None), "last_filled", 0)
+            more = f" Added a missed platform (link and picture) to {filled} stream(s) it had." if filled else ""
+            await inter.followup.send(f"Found {added} stream(s) the bot hadn't seen.{more} Twitch keeps past broadcasts "
                                       "7 days (60 for partners); Kick has no list of past streams.", ephemeral=True)
 
         @calendar.command(name="share", description="DMs you copy-ready text for other Discords and X")

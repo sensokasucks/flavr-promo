@@ -34,7 +34,9 @@ Weeks the bot wasn't watching (it only knows what it saw live): ``backfill(start
 each platform for the streams that FINISHED in that time (Twitch past broadcasts, YouTube's uploads
 list with real start / end times; Kick's API has no list of past streams) and saves the ones the
 watcher didn't already have as normal sessions marked source "vod". flavrpromo/calendar_post.py
-calls it (``ensure_backfill``) for last week, at start-up, and before each review. Twitch's list
+calls it (``ensure_backfill``) for last week, at start-up, and before each review. A past stream that
+overlaps a session the bot already has isn't added again, but a platform the live check missed is added
+to that session, with its link and picture (``_add_missed``, owner 2026-12-01). Twitch's list
 is free (rate limit only), so it is asked for everyone. YouTube's costs quota, so it is asked
 only for ACTIVE people (owner 2026-11-20): someone the free checks saw stream or post a video in
 those days (store.last_activity), and only once per new activity: kv "yt_backfill.<start>"
@@ -91,6 +93,7 @@ class Watcher:
         self.store = store
         self.checkers = {k: c for k, c in checkers.items() if c is not None}
         self.every = every
+        self.last_filled = 0        # sessions the last backfill added a missed platform to (/calendar refresh says so)
         self.clock = clock
         # platform → {platform_id: Live}: the newest answer of each platform
         self.seen: Dict[str, Dict[str, Dict[str, Any]]] = {p: {} for p in PLATFORMS}
@@ -251,10 +254,12 @@ class Watcher:
         is skipped, and so is anything that ended in the last RESTART_GRACE (it may still be live:
         the watcher owns that one)."""
         now = self.clock()
-        known = {}
+        known: Dict[int, List[Tuple[float, float]]] = {}
+        rows: Dict[int, List[Dict[str, Any]]] = {}      # the saved sessions themselves, to add a missed platform to
         for s in self.store.sessions_between(start - 86400, end):
             known.setdefault(s["person_id"], []).append((float(s["started_at"]), float(s["ended_at"] or now)))
-        added = 0
+            rows.setdefault(s["person_id"], []).append(s)
+        added = filled = 0
         done_key = f"yt_backfill.{int(start)}"      # YouTube look-ups already made for these days
         done = self.store.get(done_key, {}) or {}
         for person in self.store.people():
@@ -291,7 +296,9 @@ class Watcher:
             mine = known.get(person["id"], [])
             for m in merged:
                 if any(m["started_at"] < b and a < m["ended_at"] for a, b in mine):
-                    continue                # the watcher saw this one (or an earlier backfill did)
+                    # the watcher saw this one (or an earlier backfill did); a platform it missed is added
+                    filled += self._add_missed(person, rows.get(person["id"], []), m)
+                    continue
                 # the VOD link / picture of the person's main platform first (default YouTube)
                 main = next((p for p in [person.get("main_platform") or "youtube", *PLATFORMS] if p in m["links"]))
                 vod = m["links"][main]
@@ -303,9 +310,44 @@ class Watcher:
                 mine.append((m["started_at"], m["ended_at"]))
                 added += 1
         self.store.put(done_key, done)
-        if added:
-            log.info("Filled in %d past stream(s) from the platforms", added)
+        if added or filled:
+            log.info("Filled in %d past stream(s) and %d missed platform copy(ies) from the platforms", added, filled)
+        self.last_filled = filled
         return added
+
+    def _add_missed(self, person: Dict[str, Any], saved: List[Dict[str, Any]], m: Dict[str, Any]) -> int:
+        """backfill: a platform's past stream ``m`` (merged, {started_at, ended_at, platforms, links, thumbs})
+        overlaps a session the bot already has. Owner 2026-12-01: Lulu's Nov 27 stream was on Twitch and
+        YouTube, but the live check only ever saw Twitch, so the calendar had no YouTube link or picture and
+        backfill skipped the YouTube copy as "already seen". Now each platform of ``m`` the session lacks is
+        added (platforms + links), and when the session has no VOD picture, or the added platform is the
+        person's main one (default YouTube, like ``find_vod``), its VOD link and picture are taken too.
+        Start / end times are left alone (the watcher's are the real ones). Returns 1 if a session changed."""
+        s = next((x for x in saved if m["started_at"] < float(x["ended_at"] or self.clock())
+                  and float(x["started_at"]) < m["ended_at"]), None)
+        if s is None or s.get("ended_at") is None:
+            return 0                        # still open: the live watcher owns it
+        try:
+            plats = list(json.loads(s.get("platforms") or "[]")) if isinstance(s.get("platforms"), str) else list(s.get("platforms") or [])
+            links = dict(json.loads(s.get("links") or "{}")) if isinstance(s.get("links"), str) else dict(s.get("links") or {})
+        except ValueError:
+            plats, links = [], {}
+        new = [p for p in m["platforms"] if p not in plats]
+        if not new:
+            return 0
+        plats = sorted(plats + new, key=lambda p: PLATFORMS.index(p) if p in PLATFORMS else 9)
+        for p in new:
+            links[p] = m["links"][p]
+        fields: Dict[str, Any] = {"platforms": plats, "links": links}
+        main = person.get("main_platform") or "youtube"
+        lead = main if main in new else next((p for p in new if m["thumbs"].get(p)), "")
+        if lead and (main in new or not (s.get("vod_thumb") or s.get("thumb"))):
+            fields.update(vod_url=m["links"][lead], url=m["links"][lead])
+            if m["thumbs"].get(lead):
+                fields.update(vod_thumb=m["thumbs"][lead], thumb=m["thumbs"][lead])
+        self.store.update_session(int(s["id"]), **fields)
+        s.update(fields, platforms=json.dumps(plats), links=json.dumps(links))     # a later copy sees this one
+        return 1
 
     async def run_platform(self, platform: str) -> None:
         while True:
