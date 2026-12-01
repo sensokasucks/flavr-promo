@@ -216,7 +216,7 @@ async def test_link_streams_that_start_at_different_times_and_tag_outsiders(tmp_
     ctx = {"host": "colette", "week": w, "img": img, "notes": [], "facts": {}, "heading": "H", "range": "R", "seed": 1, "pins": {}}
     for look in ("", "strip"):
         doc = tall.document(tall.renumber([tall.new_chunk("stream", [], ref="d2:0", look=look)]), ctx)
-        assert "COLLAB · with NiiCola and TofuIchigo" in doc
+        assert "🤝 COLLAB with NiiCola and TofuIchigo" in doc and "COLLAB · with" not in doc    # names in the text, in full
     # the web page: last week's card, take NiiCola out, delete, link again with the tick boxes
     app = web.Application()
     collab_page.add_routes(app, poster)
@@ -259,3 +259,17 @@ def test_parse_tags():
     assert collabs.parse_tags("TofuIchigo twitch.tv/tofuichigo, Some Group\n@neko https://x.com/neko\nhttps://kick.com/abc") == [
         {"name": "TofuIchigo", "url": "https://twitch.tv/tofuichigo"}, {"name": "Some Group", "url": ""},
         {"name": "neko", "url": "https://x.com/neko"}, {"name": "abc", "url": "https://kick.com/abc"}]
+
+
+def test_collab_names_are_never_cut_short():
+    """Owner 2026-12-01: "looks like it cuts off names in a similar way the host comments were" (Cara's tag
+    read "COLLAB · with NiiCola,…"). The thumbnail tag wraps instead of clamping; text chunks name everyone."""
+    from types import SimpleNamespace
+    from flavrpromo import tall
+    from flavrpromo.render import collab_pill
+    t = SimpleNamespace(collab=["NiiCola", "T1GlistenerElf", "BlastBoxAIMusic"])
+    pill = collab_pill(t, 15)
+    assert "line-clamp" not in pill and "with NiiCola, T1GlistenerElf and BlastBoxAIMusic" in pill
+    assert ">🤝 COLLAB</span>" in collab_pill(t, 15, names=False)
+    line, h = tall.collab_line(t, 20, 300)
+    assert "with NiiCola, T1GlistenerElf and BlastBoxAIMusic" in line and "ellipsis" not in line and h > 2 * 20
