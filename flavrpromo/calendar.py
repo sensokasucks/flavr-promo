@@ -79,6 +79,7 @@ class Tile:
     # a confirmed collab: the partners' names (groups, people, outside @handles), set by
     # flavrpromo/collabs.py ``mark``; render.py / calendar_post.py / share.py / web.py highlight it
     collab: List[str] = field(default_factory=list)
+    collab_urls: Dict[str, str] = field(default_factory=dict)   # partner name → channel link (tags made by hand)
 
     @property
     def key(self) -> str:

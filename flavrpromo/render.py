@@ -235,6 +235,22 @@ def theme(group: str) -> str:
 Img = Callable[[str], str]      # picture URL → what goes in src / url() ("" = no picture)
 
 
+def collab_pill(t: Tile, fs: int = 15) -> str:
+    """The gold "COLLAB · with NiiCola" tag laid over a thumbnail's bottom-left corner (the thumbnail must be
+    position:relative), for the pictures that have no room for a "with ..." line: the day pictures' six
+    layouts (flavrpromo/host_cards.py) and every tall picture chunk (flavrpromo/tall.py ``_badges``). Owner
+    2026-12-01: a collab has to show on the tall "day in detail" pictures too. "" when it isn't a collab.
+    ``fs``: the font size in px (the tag grows with it)."""
+    if not getattr(t, "collab", None):
+        return ""
+    return (f'<span style="position:absolute;left:{fs // 2}px;bottom:{fs // 2}px;max-width:calc(100% - {fs}px);z-index:1;'
+            f'background:{COLLAB};color:#231a00;font:800 {fs}px \'DejaVu Sans\',sans-serif;letter-spacing:.5px;'
+            f'padding:{fs // 5 + 1}px {fs // 2}px;border-radius:{fs // 3}px;box-shadow:0 0 {fs}px #000a;line-height:1.2;'
+            # two lines at most (a collab with tags has long names), then "…"
+            f'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">'
+            f'COLLAB · {html.escape(with_text(t.collab, 3))}</span>')
+
+
 def _plats(t: Tile, cls: str = "plat") -> str:
     out = ""
     for p in t.platforms:

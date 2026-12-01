@@ -104,8 +104,8 @@ def _hm(sec: float) -> str:
 
 def line(t: Tile, recap: bool) -> str:
     """One stream in the text list under the picture. <t:…:t> shows in each reader's own time zone.
-    A confirmed collab (flavrpromo/collabs.py) gets "🤝 with FlaVR" after the name."""
-    dots = "".join(DOTS.get(p, "") for p in t.platforms) + (f" 🤝 *{_safe(with_text(t.collab), 80)}*" if t.collab else "")
+    A confirmed collab (flavrpromo/collabs.py) gets "🤝 with FlaVR" after the name (tagged people link their channel)."""
+    dots = "".join(DOTS.get(p, "") for p in t.platforms) + (f" 🤝 *{collabs.with_md(t.collab, t.collab_urls)}*" if t.collab else "")
     when = f"<t:{int(t.at)}:t>"
     title = _safe(t.title or t.game)
     if t.kind == "live":

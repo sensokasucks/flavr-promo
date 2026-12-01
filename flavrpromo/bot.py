@@ -68,8 +68,11 @@ up to an hour to show the first time):
   Collabs (flavrpromo/collabs.py; owner or Manage Server)
     /collab list        possible (waiting) and confirmed collabs of this week and next, numbered
     /collab confirm number | dismiss number    the same as the DM's Confirm / Not a collab buttons
-    /collab add name with [day]   mark someone's stream (today's / the next one, or on that day) as a
-                        collab with "FlaVR, Lulu, @someone" by hand
+    /collab add name partners [day] [week]   mark someone's stream (today's / the next one, or on that
+                        day, this / last / next week) as a collab with "NiiCola, FlaVR, TofuIchigo twitch.tv/tofuichigo":
+                        followed people's streams that overlap it are linked to the same collab (whatever their
+                        start), anyone else is tagged (with their channel link when typed)
+    /collab remove number   take that stream out of its collab (the whole collab: the web page)
     /collab detect on   spot @mentions in titles at all (default on)
   Owner only (answers only you can see)
     /status             the go-live watcher and this PC
@@ -1282,12 +1285,15 @@ class PromoBot(discord.Client):
         collab_cmd = app_commands.Group(name="collab", description="Collab streams: confirm the possible ones, "
                                                                    "mark one by hand (owner or Manage Server)")
         day_choices = [app_commands.Choice(name=d.title(), value=i) for i, d in enumerate(DAY_NAMES)]
+        # /collab add week: which Sunday-to-Saturday week (collabs.pick_stream ``week``; owner 2026-12-01 needed last week's)
+        collab_weeks = [app_commands.Choice(name=n, value=v) for n, v in
+                        (("This week", 0), ("Last week", -1), ("2 weeks ago", -2), ("3 weeks ago", -3), ("Next week", 1))]
 
         def collab_line(r: Dict[str, Any]) -> str:
             mark = {"suggested": "❔", "confirmed": "🤝", "dismissed": "➖"}.get(r["state"], "")
             title = (r.get("title") or "").replace("`", "'")[:70]
             return (f"`{r['id']}` {mark} <t:{int(r['at'])}:f> **{r['name']}** {collabs.with_text(collabs.names(r['partners']))}"
-                    + (f" · {title}" if title else ""))
+                    + (f" · {title}" if title else "") + (f" · collab {r['link']}" if r.get("link") else ""))
 
         @collab_cmd.command(name="list", description="Possible and confirmed collabs of this week and next")
         async def collab_list(inter: discord.Interaction):
@@ -1328,11 +1334,14 @@ class PromoBot(discord.Client):
 
         @collab_cmd.command(name="add", description="Mark someone's stream as a collab by hand")
         @app_commands.autocomplete(name=person_auto)
-        @app_commands.choices(day=day_choices)
-        @app_commands.describe(partners="Who with: groups, people or @handles, commas between (\"FlaVR, Lulu\")",
-                               day="Their stream on this day (default: the one on now, else their next)")
+        @app_commands.choices(day=day_choices, week=collab_weeks)
+        @app_commands.describe(partners="Who with, commas between: people, groups, anyone else (a channel link after a "
+                                        "name is kept): \"NiiCola, TofuIchigo twitch.tv/tofuichigo\"",
+                               day="Their stream on this day (default: the one on now, else their next)",
+                               week="Which week (default: from now on); pick Last week for one already over")
         async def collab_add(inter: discord.Interaction, name: str, partners: str,
-                             day: Optional[app_commands.Choice[int]] = None):
+                             day: Optional[app_commands.Choice[int]] = None,
+                             week: Optional[app_commands.Choice[int]] = None):
             if not await managers_only(inter):
                 return
             person = bot.store.person(name)
@@ -1341,10 +1350,13 @@ class PromoBot(discord.Client):
                 return
             now = bot.calendar.clock() if bot.calendar else time.time()
             tz = bot.calendar.tz if bot.calendar else None
-            stream = collabs.pick_stream(bot.store, person["id"], now, tz, day.value if day else None)
+            stream = collabs.pick_stream(bot.store, person["id"], now, tz, day.value if day else None,
+                                         week.value if week else None)
             if not stream:
-                await inter.response.send_message(f"{person['name']} has no stream {'on ' + day.name if day else 'on now or coming up'} "
-                                                  "on the calendar to mark.", ephemeral=True)
+                when = (("on " + day.name + " " if day else "") + week.name.lower()) if week else \
+                    ("on " + day.name if day else "on now or coming up")
+                await inter.response.send_message(f"{person['name']} has no stream {when} on the calendar to mark.",
+                                                  ephemeral=True)
                 return
             parts = collabs.partners_from_text(bot.store, partners, person["id"])
             if not parts:
@@ -1355,6 +1367,24 @@ class PromoBot(discord.Client):
                 bot.calendar.poke()
             await inter.response.send_message("Marked: " + collab_line(bot.store.collab_get(cid) or {}),
                                               ephemeral=True, allowed_mentions=NO_PINGS)
+
+        @collab_cmd.command(name="remove", description="Take a stream out of its collab (no highlight)")
+        @app_commands.describe(number="The number in /collab list")
+        async def collab_remove(inter: discord.Interaction, number: int):
+            if not await managers_only(inter):
+                return
+            row = bot.store.collab_get(number)
+            if not row:
+                await inter.response.send_message(f"No collab number {number} (see `/collab list`).", ephemeral=True)
+                return
+            if row.get("link"):
+                collabs.unlink(bot.store, number)
+            else:
+                collabs.decide(bot.store, number, False)
+            if bot.calendar is not None:
+                bot.calendar.poke()
+            await inter.response.send_message(f"Taken out: {row['name']} <t:{int(row['at'])}:f>.", ephemeral=True,
+                                              allowed_mentions=NO_PINGS)
 
         @collab_cmd.command(name="detect", description="Spot @mentions in stream titles as possible collabs")
         async def collab_detect(inter: discord.Interaction, on: bool):

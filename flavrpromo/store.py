@@ -39,6 +39,14 @@ Tables
             the title, waiting for the owner), "confirmed" (highlighted on the calendars) or "dismissed"
             (not a collab: never suggested again for that stream). source "auto" = found in the title,
             "manual" = marked by hand. dm_sent = the owner got the Confirm / Not a collab DM.
+            link = the hand-made collab it belongs to (collab_links.id, 0 = none); found = the partners
+            its own title named (kept apart so taking a stream out of a link gives them back).
+  collab_links  hand-made collabs (owner 2026-12-01: "link multiple streams as part of a collab", "mark
+            people outside of who the bot follows"): one row per collab, tags = JSON [{name, url}] of
+            people tagged by hand (anyone, followed or not; url optional). Its streams are the collabs
+            rows with that link; each keeps its OWN start time, because the streams of one collab can
+            start and end at different times (owner 2026-12-01). collabs.py ``refresh_link`` writes
+            every member's partners from the other members + the tags.
 
 Stream Core's chat copy, chat moments and alerts (for /said and the after-stream recap) stayed in
 FlaVR Bot's own database when the bots were split (2026-11-20); flavrpromo/import_old.py leaves them
@@ -197,6 +205,12 @@ CREATE TABLE IF NOT EXISTS collabs (
   dm_sent INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS collabs_at ON collabs(at);
+CREATE TABLE IF NOT EXISTS collab_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  tags TEXT NOT NULL DEFAULT '[]',
+  note TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL
+);
 """
 
 # Columns added after round 1. A database made by round 1 gets them on start (Store.__init__);
@@ -230,6 +244,10 @@ ADDED_COLUMNS = (
     # and the game their line last spoke about, so a new line comes only when the game changes
     ("sessions", "host", "TEXT NOT NULL DEFAULT ''"),
     ("sessions", "host_game", "TEXT NOT NULL DEFAULT ''"),
+    # hand-made collabs (collab_links, flavrpromo/collabs.py): which one a stream belongs to (0 = none), and
+    # the partners its own title named, kept apart from the ones the link adds
+    ("collabs", "link", "INTEGER NOT NULL DEFAULT 0"),
+    ("collabs", "found", "TEXT NOT NULL DEFAULT '[]'"),
 )
 
 
@@ -762,10 +780,12 @@ class Store:
                    state: str = "suggested", source: str = "auto", now: Optional[float] = None) -> int:
         """A new collab row (collabs.scan for a title with a mention, collabs.add for one marked by hand)."""
         with self._lock:
-            cur = self._db.execute("INSERT INTO collabs(person_id, at, title, partners, state, source, found_at, decided_at) "
-                                   "VALUES(?,?,?,?,?,?,?,?)",
+            # found = what the title itself named (auto rows); a hand-made row starts with none
+            cur = self._db.execute("INSERT INTO collabs(person_id, at, title, partners, state, source, found_at, decided_at, found) "
+                                   "VALUES(?,?,?,?,?,?,?,?,?)",
                                    (person_id, at, title, json.dumps(partners), state, source, now or time.time(),
-                                    (now or time.time()) if state != "suggested" else None))
+                                    (now or time.time()) if state != "suggested" else None,
+                                    json.dumps(partners if source == "auto" else [])))
             self._db.commit()
             return int(cur.lastrowid)
 
@@ -800,6 +820,47 @@ class Store:
                  + (" AND c.state=?" if state else "") + " ORDER BY c.at")
             return [_collab_row(r) for r in self._db.execute(q, (a, b, state) if state else (a, b))]
 
+    def collabs_in_link(self, link: int) -> List[Dict[str, Any]]:
+        """The streams (collab rows) of one hand-made collab, oldest first."""
+        with self._lock:
+            return [_collab_row(r) for r in self._db.execute(
+                "SELECT c.*, p.name, p.grp FROM collabs c JOIN people p ON p.id=c.person_id WHERE c.link=? AND c.link != 0 "
+                "ORDER BY c.at", (link,))]
+
+    def link_add(self, tags: List[Dict[str, Any]], note: str = "", now: Optional[float] = None) -> int:
+        """A new hand-made collab (collabs.link_streams); returns its id."""
+        with self._lock:
+            cur = self._db.execute("INSERT INTO collab_links(tags, note, created_at) VALUES(?,?,?)",
+                                   (json.dumps(tags), note, now or time.time()))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def link_get(self, link: int) -> Optional[Dict[str, Any]]:
+        """One hand-made collab, tags decoded; None when it's gone."""
+        with self._lock:
+            r = self._db.execute("SELECT * FROM collab_links WHERE id=?", (link,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        try:
+            d["tags"] = list(json.loads(d.get("tags") or "[]"))
+        except ValueError:
+            d["tags"] = []
+        return d
+
+    def link_update(self, link: int, **fields: Any) -> None:
+        if fields:
+            sets = ", ".join(f"{k}=?" for k in fields)
+            with self._lock:
+                self._db.execute(f"UPDATE collab_links SET {sets} WHERE id=?", (*_jsonable(fields).values(), link))
+                self._db.commit()
+
+    def link_remove(self, link: int) -> None:
+        """Forget a hand-made collab (its streams are let go first by collabs.delete_link)."""
+        with self._lock:
+            self._db.execute("DELETE FROM collab_links WHERE id=?", (link,))
+            self._db.commit()
+
     def collab_remove(self, cid: int) -> bool:
         with self._lock:
             n = self._db.execute("DELETE FROM collabs WHERE id=?", (cid,)).rowcount
@@ -810,8 +871,9 @@ class Store:
 def _collab_row(r: sqlite3.Row) -> Dict[str, Any]:
     """A collabs row as a dict with ``partners`` as a list (stored as JSON text)."""
     d = dict(r)
-    try:
-        d["partners"] = list(json.loads(d.get("partners") or "[]"))
-    except ValueError:
-        d["partners"] = []
+    for k in ("partners", "found"):             # JSON lists ("found" only exists once ADDED_COLUMNS ran)
+        try:
+            d[k] = list(json.loads(d.get(k) or "[]"))
+        except ValueError:
+            d[k] = []
     return d
