@@ -39,6 +39,11 @@ edits it:
     (the plain row or the day pictures' colour strip, tall.LOOKS / recipes.apply_look) and each stream chunk
     has its own Look menu (owner 2026-11-22: "add the article styles ... to the chunk stacks as well"),
   * a stream chunk links to the stream itself (VOD, live page or planned page) so it can be checked,
+  * a stream chunk's collab (owner 2026-12-01: "can i set those collabs in the stack editor as well?"):
+    the chunk says who the stream is a collab with, tick boxes for the other streams that overlap it in
+    time (start and end times may differ) and a box of tags for people the bot doesn't follow; "Save
+    collab" / "Not a collab" go through flavrpromo/collabs.py exactly like the Collabs page
+    (Calendar > Collabs, flavrpromo/collab_page.py), which stays the one home for the whole list. Data-nolive,
   * "↻ Redraw" under the preview draws the picture again without changing anything,
   * the page saves itself and redraws the preview as menus change (flavrpromo/panel.py SCRIPT, "data-live");
     each chunk is a folding card whose bar can be dragged to reorder (↑ ↓ still work), with a colour menu
@@ -56,12 +61,13 @@ from __future__ import annotations
 
 import copy
 import time
+from datetime import datetime
 from typing import Any, Dict, List
 from urllib.parse import quote
 
 from aiohttp import web
 
-from . import article_editor, gameinfo, games, groups, host_picker, hosts, kobold, recipes, schemes, tall
+from . import article_editor, collabs, gameinfo, games, groups, host_picker, hosts, kobold, recipes, schemes, tall
 from .panel import _e, frame
 
 CHUNKS_KEY, TEMPLATES_KEY = tall.CHUNKS_KEY, tall.TEMPLATES_KEY
@@ -69,6 +75,7 @@ CHAT_MAX = 900              # characters kept of a chat chunk's rows (up to 5 li
 NAME_MAX = 40
 LIST_TAB = "🧱 Tall pictures"       # the list page's label in flavrpromo/panel.py NAV (the builder shows under its tab)
 KNOWN_MAX = 400             # known games offered as suggestions in the game box (a <datalist>)
+COLLAB_BACK = 12 * 3600     # s: streams starting this long before a chunk's stream are offered as its collab partners
 TITLE_PARTS = 3             # parts of a stream's title searched on IGDB when the game box is empty (one request each)
 
 
@@ -213,6 +220,61 @@ def _game_box(c: Dict[str, Any], week: Any, store: Any, igdb: bool) -> str:
             + f'</small>{found}</div>')
 
 
+def _collab_candidates(store: Any, t: Any) -> List[Dict[str, Any]]:
+    """The streams a chunk's stream could be a collab with, for its tick boxes: other people's streams that
+    overlap it in time (a guest may join hours in or stay later; owner 2026-12-01), plus every stream already
+    in its collab even when they don't overlap (linked on the Collabs page). Each is collabs.streams_between's
+    {pid, name, at, end, title, kind} plus ``on`` (already linked with it). Called by ``_collab_box`` and the
+    "collab" action, which must offer and read the same list."""
+    end = collabs.stream_end(store, t.person_id, t.at)
+    row = store.collab_near(t.person_id, t.at, collabs.LINK_MATCH)
+    link = int(row.get("link") or 0) if row else 0
+    linked = [r for r in store.collabs_in_link(link) if r["person_id"] != t.person_id] if link else []
+    out = []
+    for s in collabs.streams_between(store, t.at - COLLAB_BACK, end + 1):
+        if s["pid"] == t.person_id:
+            continue
+        on = any(r["person_id"] == s["pid"] and abs(float(r["at"]) - s["at"]) < collabs.LINK_MATCH for r in linked)
+        if on or (s["at"] < end and s["end"] > t.at):
+            out.append(dict(s, on=on))
+    for r in linked:                    # linked streams outside the window still show, ticked
+        if not any(o["on"] and o["pid"] == r["person_id"] and abs(o["at"] - float(r["at"])) < collabs.LINK_MATCH for o in out):
+            out.append({"pid": r["person_id"], "name": r["name"], "at": float(r["at"]), "end": float(r["at"]),
+                        "title": r.get("title") or "", "kind": "stream", "on": True})
+    return out
+
+
+def _collab_box(c: Dict[str, Any], week: Any, store: Any) -> str:
+    """A stream chunk's collab: who it is with now (the tile's ``collab``, set by collabs.mark when the week
+    is built), tick boxes for the streams it can be linked with (``_collab_candidates``, each "pid:start"),
+    the collab's tags (one per line, collabs.parse_tags) and the buttons "🤝 Save collab" and, once it is
+    one, "Not a collab". Data-nolive: only those buttons act on these fields. "" until a stream is picked."""
+    cid = c["id"]
+    _, t = tall._tile_of(c.get("ref") or "", week)
+    if t is None or not t.person_id:
+        return ""
+    row = store.collab_near(t.person_id, t.at, collabs.LINK_MATCH)
+    link = store.link_get(int(row["link"])) if row and row.get("link") else None
+    have = (f'<b class=gold>🤝 {_e(collabs.with_text(t.collab, 6))}</b>' if t.collab else
+            '<span>not marked as a collab</span>')
+    ticks = ""
+    for s in _collab_candidates(store, t):
+        when = datetime.fromtimestamp(s["at"], week.tz).strftime("%a %-I:%M %p")   # the group's own time zone
+        plan = " (planned)" if s["kind"] == "scheduled" else ""
+        ticks += (f'<label class=tick><input type=checkbox name="{cid}__collab_with" value="{s["pid"]}:{int(s["at"])}"'
+                  f'{" checked" if s["on"] else ""}> {_e(s["name"])} <small>{_e(when)}{plan} · {_e(s["title"][:60])}</small></label>')
+    ticks = ticks or '<small>Nobody else the bot follows was streaming at the same time.</small>'
+    tags = collabs.tags_text((link or {}).get("tags") or [])
+    undo = (f' <button name=action value="uncollab:{cid}" class=alt>Not a collab</button>' if row and row.get("state") == "confirmed" else "")
+    return (f'<div class=gamebox data-nolive><span class=gamehave>Collab: {have}</span>'
+            f'<p class=ticks>{ticks}</p>'
+            f'<label>Also tag (people the bot doesn\'t follow, one per line, a channel link after the name is optional)'
+            f'<textarea name="{cid}__collab_tags" rows=2 maxlength=600 placeholder="TofuIchigo twitch.tv/tofuichigo">{_e(tags)}</textarea></label>'
+            f'<p><button name=action value="collab:{cid}" class=alt>🤝 Save collab</button>{undo}</p>'
+            f'<small>Ticked streams join this one\'s collab, even when they start or end at other times. The whole '
+            f'list is on <a href="/settings/collabs" target=_blank>Calendar › Collabs</a>.</small></div>')
+
+
 def _fields(c: Dict[str, Any], p: Dict[str, Any], week: Any, lines: List[str], store: Any = None, igdb: bool = False) -> str:
     t, cid = c["type"], c["id"]
     if t == "header":
@@ -262,7 +324,7 @@ def _fields(c: Dict[str, Any], p: Dict[str, Any], week: Any, lines: List[str], s
         if t == "stream":
             refs = [("", "(pick a stream)")] + [(x["ref"], x["label"]) for x in tall.tile_choices(week)]
             pick = (f'<label>Stream <select name="{cid}__ref">{_opts(refs, c.get("ref") or "")}</select></label>'
-                    + (_game_box(c, week, store, igdb) if store is not None else ""))
+                    + (_game_box(c, week, store, igdb) + _collab_box(c, week, store) if store is not None else ""))
         else:
             rows = recipes.game_rows(p.get("facts") or {}, week)
             names = [("", "(pick a game)")] + [(r["game"], r["game"]) for r in rows]
@@ -426,6 +488,7 @@ def page(p: Dict[str, Any], dkey: str, tid: str, week: Any, store: Any, saved: s
              ".gamebox small{display:block}.gamehave small{display:inline}.gamebox input:not([type]){width:300px;max-width:55%}"
              ".found .pick{display:block;width:100%;text-align:left;margin:4px 0;font-weight:400}.found .pick span{opacity:.8}"
              ".steer label.hint{display:block}.steer input:not([type]){width:min(520px,100%)}"
+             ".gamebox .gold{color:#ffc83d}.gamebox textarea{width:100%}"
              ".gamebox small.watch{margin-bottom:6px}.prevtools{margin:0 0 10px}.prevtools a{margin-left:14px}"
              ".lookcard label{display:inline-block;margin:6px 14px 6px 0}.lookcard select{width:auto}.lookcard small{display:block}"
              ".sw{display:inline-flex;gap:3px;vertical-align:middle;margin-left:6px}.sw i{width:14px;height:14px;border-radius:50%;"
@@ -787,6 +850,38 @@ def add_routes(app: web.Application, poster: Any) -> None:
             if got:
                 chunks[i]["choices"], chunks[i]["line"] = got, got[0]
             anchor = cid
+        elif verb in ("collab", "uncollab") and i >= 0 and chunks[i]["type"] == "stream":
+            # the collab box of a stream chunk (``_collab_box``): the ticked streams and the tags become this
+            # stream's collab (collabs.link_streams / set_tags), unticked members leave it (collabs.unlink)
+            c, anchor = chunks[i], cid
+            _, t = tall._tile_of(c.get("ref") or "", week)
+            row = store.collab_near(t.person_id, t.at, collabs.LINK_MATCH) if t is not None else None
+            link = int(row.get("link") or 0) if row else 0
+            if t is None or not t.person_id:
+                note = "Pick a stream for that chunk first."
+            elif verb == "uncollab":
+                if link:
+                    collabs.unlink(store, int(row["id"]))
+                elif row:
+                    collabs.decide(store, int(row["id"]), False)
+                note = "That stream isn't marked as a collab any more."
+            else:
+                ticked = set(form.getall(f"{cid}__collab_with", []))
+                tags = collabs.parse_tags(str(form.get(f"{cid}__collab_tags") or ""))
+                offered = _collab_candidates(store, t)
+                picked = [(s["pid"], s["at"], s["title"]) for s in offered if f'{s["pid"]}:{int(s["at"])}' in ticked]
+                if not picked and not tags:
+                    note = "Tick a stream or type a tag first (or press Not a collab)."
+                else:
+                    link = collabs.link_streams(store, [(t.person_id, t.at, t.title)] + picked, link=link)
+                    for s in offered:           # members unticked here leave the collab
+                        if s["on"] and f'{s["pid"]}:{int(s["at"])}' not in ticked:
+                            r = store.collab_near(s["pid"], s["at"], collabs.LINK_MATCH)
+                            if r and int(r.get("link") or 0) == link:
+                                collabs.unlink(store, int(r["id"]))
+                    if store.link_get(link):
+                        collabs.set_tags(store, link, tags)
+                    note = "Saved the collab; the gold tag shows in the preview."
         elif verb in ("setgame", "findgame", "pickgame") and i >= 0 and chunks[i]["type"] == "stream":
             # the game box of a stream chunk (``_game_box``): typed, searched on IGDB, or picked from the search
             c, anchor = chunks[i], cid
