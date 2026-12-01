@@ -33,6 +33,7 @@ from typing import Any, Dict, List
 
 from . import groups
 from .calendar import DAY_NAMES, UPLOAD_ICONS, UPLOAD_NAMES, UPLOADS_HEAD, Tile, Week
+from . import collabs
 from .collabs import with_text
 
 DISCORD_MAX = 2000          # one Discord message
@@ -100,7 +101,7 @@ def discord_parts(week: Week) -> List[str]:
             mark = {"past": "✅", "live": "🔴", "scheduled": "•"}[t.kind]
             link = f" [{'VOD' if t.kind == 'past' else 'watch'}](<{t.url}>)" if t.url else ""
             # a confirmed collab (flavrpromo/collabs.py): "🤝 with FlaVR" after the name
-            co = f" 🤝 *{no_tags(with_text(t.collab))}*" if t.collab else ""
+            co = f" 🤝 *{collabs.with_md(t.collab, t.collab_urls, defuse=no_tags)}*" if t.collab else ""
             day.append(f"{mark} {when} **{no_tags(t.name)}**{co}" + (f" · {what}" if what else "") + link)
         # a day longer than one message (rare) is cut between streams, its heading repeated
         chunk: List[str] = []

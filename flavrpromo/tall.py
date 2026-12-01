@@ -75,7 +75,7 @@ import math
 from typing import Any, Dict, List, Tuple
 
 from . import host_cards, hosts, schemes
-from .render import COVER_PICS, PLATFORM_BADGE, clock, cover_people, cover_stats, hm, logo_data_url
+from .render import COVER_PICS, PLATFORM_BADGE, clock, collab_pill, cover_people, cover_stats, hm, logo_data_url
 
 CHUNKS_KEY, TEMPLATES_KEY = "tall_chunks", "tall_templates"   # kv: saved chunks {name: chunk}, saved stacks {name: [chunk]}
 WEEK_FIELDS = ("ref", "game", "line", "lines", "hint", "nudge", "signoff")   # what belongs to one week: a stack saved as a template drops these
@@ -495,11 +495,19 @@ def _strip_colours(ctx: Dict[str, Any]) -> Tuple[str, ...]:
 
 
 def _badges(t: Any, size: int = 24, top: int = 10) -> str:
-    """The platform badges (Y / T / K) in the top right corner of a thumbnail frame (the frame is position:relative)."""
-    return "".join(
+    """The platform badges (Y / T / K) in the top right corner of a thumbnail frame (the frame is position:relative),
+    and for a confirmed collab the gold "COLLAB · with ..." tag in its bottom left (render.collab_pill, owner
+    2026-12-01), so every chunk that shows a thumbnail shows the collab too."""
+    return collab_pill(t, max(14, size - 6)) + "".join(
         f'<span style="position:absolute;top:{top}px;right:{top + (size + 4) * n}px;width:{size}px;height:{size}px;border-radius:5px;'
         f'font:800 {size // 2 + 1}px sans-serif;display:flex;align-items:center;justify-content:center;background:{bgc};color:{fgc}">'
         f'{letter}</span>' for n, (letter, bgc, fgc) in enumerate(PLATFORM_BADGE[p] for p in t.platforms if p in PLATFORM_BADGE))
+
+
+def collab_with(t: Any) -> str:
+    """"collab with NiiCola" for a line of text (a chunk that hides its thumbnail, where the gold tag would sit)."""
+    from .collabs import with_text
+    return "collab " + with_text(t.collab, 2) if getattr(t, "collab", None) else ""
 
 
 def _pill(text: str, fs: int, ctx: Dict[str, Any], width: int = 0) -> str:
@@ -614,6 +622,8 @@ def _strip_row(c: Dict[str, Any], ctx: Dict[str, Any], h: int, t: Any, day_i: in
            f'background:#fff;box-shadow:3px 6px 14px #0008"><div style="width:100%;height:100%;background:#2a1026 center/cover '
            f'no-repeat;{bg}"></div>{badges}</div>' if shown(c, "thumb") else "")
     place = " · ".join(x for x in ((week.day_name(day_i),) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
+    if getattr(t, "collab", None) and not pic:                          # no thumbnail to carry the collab tag: say it in the place line
+        place = " · ".join(x for x in (place, collab_with(t)) if x)
     # the text column's width and the height its lines share: the remark is set as large as fits (``_fit_remark``);
     # if it does not fit beside the title line, the title line (also on the picture and the VOD) gives way
     col_w = width - 32 - 36 - (fs * 5.8 if chip else 0) - (min(460, int((sh - 26) * 16 / 9)) if pic else 0)
@@ -853,8 +863,10 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
         title = t.title if shown(c, "hashtags") else " ".join(w for w in str(t.title).split() if not w.startswith("#"))
         f = min(1.0, h / 230)                     # a stream chunk with a deep cut has less room: smaller type
         place = " · ".join(x for x in ((week.day_name(day_i), when) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
-        thumb = (f'<div style="width:{th_w}px;height:{h - 40}px;flex:none;border-radius:8px;background:#2a1026 center/cover;{bg}'
-                 f'box-shadow:0 6px 18px #0009"></div>' if shown(c, "thumb") else "")
+        thumb = (f'<div style="position:relative;width:{th_w}px;height:{h - 40}px;flex:none;border-radius:8px;background:#2a1026 '
+                 f'center/cover;{bg}box-shadow:0 6px 18px #0009">{collab_pill(t, 20)}</div>' if shown(c, "thumb") else "")
+        if getattr(t, "collab", None) and not shown(c, "thumb"):          # no thumbnail to carry the collab tag: say it in the place line
+            place = " · ".join(x for x in (place, collab_with(t)) if x)
         text = ((f'<div style="font-size:{int(44 * f)}px;font-weight:900">{_e(t.name)}</div>' if shown(c, "name") else "")
                 + (f'<div style="font-size:{int(28 * f)}px;color:{th["gold"]};font-weight:700;margin:2px 0 {int(8 * f)}px">'
                    f'{_e(place)}</div>' if place else "")
