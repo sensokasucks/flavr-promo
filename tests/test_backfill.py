@@ -206,3 +206,21 @@ async def test_youtube_uploads_list_finds_old_waiting_rooms_and_deep_check_is_of
     await y.live([{"platform_id": cid}])            # the uploads list again only after UPLOADS_EVERY
     assert sum(1 for url, _ in http.calls if "/playlistItems" in url) == 1
     assert not any("/search" in url for url, _ in http.calls)
+
+
+async def test_backfill_adds_the_platform_the_live_check_missed():
+    """Owner 2026-12-01: Lulu's Nov 27 stream was on Twitch and YouTube, but the bot only saw Twitch live, so
+    the calendar had no YouTube link or picture; backfill skipped the YouTube copy as already seen. Now the
+    copy's platform, link and picture are added to the saved session (times stay the watcher's)."""
+    store, ch, w = world([vod(20, 1.7, "yt1")], [])
+    pid = store.people()[0]["id"]
+    sid = store.start_session(pid, A + 20.05 * 3600, ended_at=A + 21.75 * 3600, platforms=["twitch"],
+                              links={"twitch": "https://twitch.tv/amanda"}, title="thanksgiving zatsu",
+                              url="https://twitch.tv/amanda", vod_url="tw-vod", vod_thumb="")
+    assert await w.backfill(A, A + 7 * 86400, everyone=True) == 0 and w.last_filled == 1
+    (t,) = build_week(store, "flavr", SUN, NOW, TZ, recap=True).tiles()
+    assert t.platforms == ["youtube", "twitch"] and t.url == "yt1" and t.thumb == "yt1.jpg"
+    assert t.links == {"twitch": "https://twitch.tv/amanda", "youtube": "yt1"} and t.at == A + 20.05 * 3600
+    assert len(store.sessions_between(A, NOW)) == 1 and store.sessions_between(A, NOW)[0]["id"] == sid
+    # a second run changes nothing
+    assert await w.backfill(A, A + 7 * 86400, everyone=True) == 0 and w.last_filled == 0
