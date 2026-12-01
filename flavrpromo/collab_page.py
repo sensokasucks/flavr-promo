@@ -13,6 +13,9 @@ redirects back to the same week with a note, like the other settings pages):
                     by hand, one per line with an optional channel link ("TofuIchigo twitch.tv/tofuichigo"),
                     whether the bot follows them or not (collabs.set_tags / parse_tags). A collab its title
                     found (not linked yet) shows the same way; saving tags on it makes it a linked collab.
+                    The box also lists the names the streams' titles found (collabs.box_tags), so it is the
+                    whole list of people outside the linked streams; saving it replaces that list
+                    (set_tags whole_box; owner 2026-12-01, a title's @handle looked like a third person).
   Link streams      every stream of the week as a tick box, by day; tick the ones that were one collab,
                     tag anyone else, and add them to a new collab or to one of the week's
                     (collabs.link_streams)
@@ -81,7 +84,7 @@ def _row(r: Dict[str, Any], tz: Any, buttons: str, week: int) -> str:
             + _form(week, f'<input type=hidden name=id value={int(r["id"])}>{buttons}') + '</div>')
 
 
-def _card(rows: List[Dict[str, Any]], tags: List[Dict[str, str]], link: int, tz: Any, week: int) -> str:
+def _card(store: Any, rows: List[Dict[str, Any]], tags: List[Dict[str, str]], link: int, tz: Any, week: int) -> str:
     """One collab: its streams (each with Take out) and its tag box. ``link`` 0 = a title-found collab
     not linked yet (one stream; saving tags links it)."""
     streams = ""
@@ -93,9 +96,8 @@ def _card(rows: List[Dict[str, Any]], tags: List[Dict[str, str]], link: int, tz:
                     + _form(week, f'<input type=hidden name=id value={int(r["id"])}>{out}') + '</div>')
     first = rows[0]
     hidden = (f'<input type=hidden name=link value={link}>' if link else f'<input type=hidden name=id value={int(first["id"])}>')
-    found = [p["name"] for p in rows[0]["partners"]] if not link else []
-    found_note = (f'<small>Found in the title: {_e(", ".join(found))}</small>' if found else "")
-    tag_form = _form(week, hidden + found_note + '<label>Tagged (anyone, followed or not; one per line, a channel link is '
+    tags = collabs.box_tags(store, rows, tags)      # names its titles found go in the box too, one per line
+    tag_form = _form(week, hidden + '<label>Tagged (anyone, followed or not; one per line, a channel link is '
                      f'optional)<textarea name=tags rows=2 placeholder="TofuIchigo twitch.tv/tofuichigo">{_e(collabs.tags_text(tags))}'
                      '</textarea></label><div class=acts><button name=action value=tags>Save tags</button>'
                      + (f'<button class=alt name=action value=delete>Delete collab</button>' if link else "") + '</div>')
@@ -126,10 +128,10 @@ def page(poster: Any, saved: str = "", week: int = 0) -> str:
             seen.add(link)
             members = store.collabs_in_link(link)
             data = store.link_get(link) or {"tags": []}
-            cards.append(_card(members, data["tags"], link, tz, week))
+            cards.append(_card(store, members, data["tags"], link, tz, week))
             menu.append(f'<option value={link}>Add to: {_e(", ".join(dict.fromkeys(m["name"] for m in members)))}</option>')
         elif not link:
-            cards.append(_card([r], [], 0, tz, week))
+            cards.append(_card(store, [r], [], 0, tz, week))
     confirmed = "".join(cards) or "<p class=help>No collabs this week yet.</p>"
     # every stream of the week as a tick box, by day
     picks, day = "", ""
@@ -231,7 +233,7 @@ def add_routes(app: web.Application, poster: Any) -> None:
                                             now=poster.clock())
             if not store.link_get(link):
                 raise _back("That collab is gone.", week)
-            collabs.set_tags(store, link, tags)
+            collabs.set_tags(store, link, tags, whole_box=True)
             poster.poke()
             raise _back(f"Tags saved ({len(tags)}).", week)
         if action == "delete":

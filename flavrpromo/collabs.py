@@ -268,11 +268,35 @@ def merge_tags(old: List[Dict[str, str]], new: List[Dict[str, str]]) -> List[Dic
     return out
 
 
-def set_tags(store: Store, link: int, tags: List[Dict[str, str]], refresh: bool = True) -> None:
-    """Replace a collab's tags (the web page's tag box) and rewrite its members' partners."""
+def set_tags(store: Store, link: int, tags: List[Dict[str, str]], refresh: bool = True, whole_box: bool = False) -> None:
+    """Replace a collab's tags and rewrite its members' partners. ``whole_box``: ``tags`` came from a tag
+    box that showed the titles' names too (``box_tags``), so the box is now the whole list: the members'
+    title-found names are cleared, and a name deleted from the box stays gone."""
     store.link_update(link, tags=tags)
+    if whole_box:
+        for r in store.collabs_in_link(link):
+            store.collab_update(r["id"], found=[])
     if refresh:
         refresh_link(store, link)
+
+
+def box_tags(store: Store, rows: List[Dict[str, Any]], tags: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """What a collab's tag box shows (Collabs page card, stack editor collab box): its tags, then every name
+    the members' own titles named (``_found``) that isn't a linked stream's person, once each. Owner
+    2026-12-01: an @handle from a title showed up as a third partner that wasn't in the box, so it read as
+    though the channel link had been taken for a person; with everything in the box, each line is one
+    person and the box is the whole list. ``rows``: the collab's rows; ``tags``: its saved tags.
+    Saving the box goes through ``set_tags(..., whole_box=True)``."""
+    linked = {int(r["person_id"]) for r in rows}
+    out = [dict(name=t.get("name") or "", url=t.get("url") or "") for t in tags if t.get("name")]
+    for r in rows:
+        for p in _found(r):
+            if p.get("kind") == "person" and int(p["key"]) in linked:
+                continue
+            name = str(p.get("name") or "").lstrip("@")
+            if name and norm(name) not in {norm(o["name"]) for o in out}:
+                out.append({"name": name, "url": p.get("url") or ""})
+    return out
 
 
 def refresh_link(store: Store, link: int) -> None:

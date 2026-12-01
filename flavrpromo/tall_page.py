@@ -264,7 +264,9 @@ def _collab_box(c: Dict[str, Any], week: Any, store: Any) -> str:
         ticks += (f'<label class=tick><input type=checkbox name="{cid}__collab_with" value="{s["pid"]}:{int(s["at"])}"'
                   f'{" checked" if s["on"] else ""}> {_e(s["name"])} <small>{_e(when)}{plan} · {_e(s["title"][:60])}</small></label>')
     ticks = ticks or '<small>Nobody else the bot follows was streaming at the same time.</small>'
-    tags = collabs.tags_text((link or {}).get("tags") or [])
+    # the whole list of people outside the ticked streams: saved tags and what the titles named (collabs.box_tags)
+    tags = collabs.tags_text(collabs.box_tags(store, store.collabs_in_link(int(row["link"])) if link else ([row] if row else []),
+                                              (link or {}).get("tags") or []))
     undo = (f' <button name=action value="uncollab:{cid}" class=alt>Not a collab</button>' if row and row.get("state") == "confirmed" else "")
     return (f'<div class=gamebox data-nolive><span class=gamehave>Collab: {have}</span>'
             f'<p class=ticks>{ticks}</p>'
@@ -880,7 +882,7 @@ def add_routes(app: web.Application, poster: Any) -> None:
                             if r and int(r.get("link") or 0) == link:
                                 collabs.unlink(store, int(r["id"]))
                     if store.link_get(link):
-                        collabs.set_tags(store, link, tags)
+                        collabs.set_tags(store, link, tags, whole_box=True)
                     note = "Saved the collab; the gold tag shows in the preview."
         elif verb in ("setgame", "findgame", "pickgame") and i >= 0 and chunks[i]["type"] == "stream":
             # the game box of a stream chunk (``_game_box``): typed, searched on IGDB, or picked from the search

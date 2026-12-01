@@ -273,3 +273,22 @@ def test_collab_names_are_never_cut_short():
     assert ">🤝 COLLAB</span>" in collab_pill(t, 15, names=False)
     line, h = tall.collab_line(t, 20, 300)
     assert "with NiiCola, T1GlistenerElf and BlastBoxAIMusic" in line and "ellipsis" not in line and h > 2 * 20
+
+
+def test_tag_box_holds_the_titles_names_too():
+    """Owner 2026-12-01: Ashe's collab read "with TofuIchigo and @k1llert0fu_" while the box held only TofuIchigo
+    and her channel link, so the link looked like a third person. The @handle came from the title; the box now
+    shows it as its own line, and saving the box (here without it) makes the box the whole list."""
+    store, lulu, pip, cara = world()
+    at = ts(2026, 11, 23, 14)
+    s = store.start_session(pip, at, platforms=["youtube"], title="It Takes Two w/ @k1llert0fu_")
+    store.update_session(s, ended_at=at + 7200)
+    (row,) = collabs.scan(store, at + 7300)
+    collabs.decide(store, row["id"], True, at + 7300)
+    link = collabs.link_streams(store, [(pip, at, "")], collabs.parse_tags("TofuIchigo https://www.youtube.com/@TofuIchigo"))
+    rows = store.collabs_in_link(link)
+    assert collabs.names(store.collab_get(row["id"])["partners"]) == ["TofuIchigo", "@k1llert0fu_"]
+    box = collabs.box_tags(store, rows, store.link_get(link)["tags"])
+    assert collabs.tags_text(box) == "TofuIchigo https://www.youtube.com/@TofuIchigo\nk1llert0fu_"
+    collabs.set_tags(store, link, collabs.parse_tags("TofuIchigo https://www.youtube.com/@TofuIchigo"), whole_box=True)
+    assert collabs.names(store.collab_get(row["id"])["partners"]) == ["TofuIchigo"]
