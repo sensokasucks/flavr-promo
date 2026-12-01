@@ -75,7 +75,7 @@ import math
 from typing import Any, Dict, List, Tuple
 
 from . import host_cards, hosts, schemes
-from .render import COVER_PICS, PLATFORM_BADGE, clock, collab_pill, cover_people, cover_stats, hm, logo_data_url
+from .render import COLLAB, COVER_PICS, PLATFORM_BADGE, clock, collab_pill, cover_people, cover_stats, hm, logo_data_url
 
 CHUNKS_KEY, TEMPLATES_KEY = "tall_chunks", "tall_templates"   # kv: saved chunks {name: chunk}, saved stacks {name: [chunk]}
 WEEK_FIELDS = ("ref", "game", "line", "lines", "hint", "nudge", "signoff")   # what belongs to one week: a stack saved as a template drops these
@@ -494,20 +494,34 @@ def _strip_colours(ctx: Dict[str, Any]) -> Tuple[str, ...]:
     return tuple(s["notes"])
 
 
-def _badges(t: Any, size: int = 24, top: int = 10) -> str:
+def _badges(t: Any, size: int = 24, top: int = 10, names: bool = True) -> str:
     """The platform badges (Y / T / K) in the top right corner of a thumbnail frame (the frame is position:relative),
-    and for a confirmed collab the gold "COLLAB · with ..." tag in its bottom left (render.collab_pill, owner
-    2026-12-01), so every chunk that shows a thumbnail shows the collab too."""
-    return collab_pill(t, max(14, size - 6)) + "".join(
+    and for a confirmed collab the gold COLLAB tag in its bottom left (render.collab_pill, owner 2026-12-01), so
+    every chunk that shows a thumbnail shows the collab too. ``names``: False when the chunk writes the partners
+    in its own text column (``collab_line``); the small frames of the grid chunk keep them in the tag."""
+    return collab_pill(t, max(14, size - 6), names) + "".join(
         f'<span style="position:absolute;top:{top}px;right:{top + (size + 4) * n}px;width:{size}px;height:{size}px;border-radius:5px;'
         f'font:800 {size // 2 + 1}px sans-serif;display:flex;align-items:center;justify-content:center;background:{bgc};color:{fgc}">'
         f'{letter}</span>' for n, (letter, bgc, fgc) in enumerate(PLATFORM_BADGE[p] for p in t.platforms if p in PLATFORM_BADGE))
 
 
-def collab_with(t: Any) -> str:
-    """"collab with NiiCola" for a line of text (a chunk that hides its thumbnail, where the gold tag would sit)."""
+COLLAB_NAMES = 6        # partners named in full in a chunk's text line before "+N" (collabs.with_text)
+
+
+def collab_line(t: Any, fs: int, col_w: float) -> Tuple[str, float]:
+    """A stream chunk's "🤝 COLLAB with NiiCola, T1GlistenerElf and BlastBoxAIMusic" line in its text column (owner
+    2026-12-01: the names were cut off inside the thumbnail's tag): gold highlighter behind dark lettering, like
+    the tag, so it reads on the dark plain rows and on every strip colour alike. It wraps instead of ending in
+    "…"; returns (html, height in px) so the caller can take that height off the remark's room. ``fs``: font
+    size px; ``col_w``: the column's width px. ("", 0) for no collab."""
     from .collabs import with_text
-    return "collab " + with_text(t.collab, 2) if getattr(t, "collab", None) else ""
+    if not getattr(t, "collab", None):
+        return "", 0.0
+    text = "🤝 COLLAB " + with_text(t.collab, COLLAB_NAMES)
+    lines = max(1, -(-int(len(text) * fs * 0.62) // max(1, int(col_w))))    # about 0.62 em a letter in bold
+    return (f'<div style="font-size:{fs}px;font-weight:900;line-height:{LINE_H + 0.1};margin:2px 0;overflow-wrap:anywhere">'
+            f'<span style="background:{COLLAB};color:#231a00;padding:1px 8px;border-radius:5px;-webkit-box-decoration-break:clone;'
+            f'box-decoration-break:clone">{_e(text)}</span></div>', lines * fs * (LINE_H + 0.1) + 4)
 
 
 def _pill(text: str, fs: int, ctx: Dict[str, Any], width: int = 0) -> str:
@@ -617,17 +631,17 @@ def _strip_row(c: Dict[str, Any], ctx: Dict[str, Any], h: int, t: Any, day_i: in
     chip = (f'<div style="flex:none;width:{int(fs * 5.8)}px;background:{th["accent"]};color:#fff;font-size:{fs}px;font-weight:900;white-space:nowrap;'
             f'text-align:center;padding:5px 0;border-radius:{6 if clark else 30}px">{_e(clock(t.at, week.tz))}</div>'
             if shown(c, "when") else "")
-    badges = _badges(t)
+    badges = _badges(t, names=False)          # the names go in the text column (``collab_line``)
     pic = (f'<div style="position:relative;flex:none;width:{min(460, int((sh - 26) * 16 / 9))}px;height:{sh - 16}px;padding:5px;'
            f'background:#fff;box-shadow:3px 6px 14px #0008"><div style="width:100%;height:100%;background:#2a1026 center/cover '
            f'no-repeat;{bg}"></div>{badges}</div>' if shown(c, "thumb") else "")
     place = " · ".join(x for x in ((week.day_name(day_i),) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
-    if getattr(t, "collab", None) and not pic:                          # no thumbnail to carry the collab tag: say it in the place line
-        place = " · ".join(x for x in (place, collab_with(t)) if x)
     # the text column's width and the height its lines share: the remark is set as large as fits (``_fit_remark``);
-    # if it does not fit beside the title line, the title line (also on the picture and the VOD) gives way
+    # if it does not fit beside the title line, the title line (also on the picture and the VOD) gives way.
+    # A collab's partners get their own gold line under the place line, in full (``collab_line``)
     col_w = width - 32 - 36 - (fs * 5.8 if chip else 0) - (min(460, int((sh - 26) * 16 / 9)) if pic else 0)
-    room = sh - 16 - 4 - ((fs + 4) * LINE_H if shown(c, "name") else 0) - ((fs - 6) * LINE_H if place else 0)
+    co, co_h = collab_line(t, max(16, fs - 10), col_w)     # a size smaller than the place line: usually one line
+    room = sh - 16 - 4 - ((fs + 4) * LINE_H if shown(c, "name") else 0) - ((fs - 6) * LINE_H if place else 0) - co_h
     said = str(c.get("line") or "") if shown(c, "line") else ""
     show_title = bool(shown(c, "title") and title)
     if said and show_title and not _fit_remark(said, col_w, room - (fs - 4) * LINE_H, fs - 4)[2]:
@@ -636,7 +650,7 @@ def _strip_row(c: Dict[str, Any], ctx: Dict[str, Any], h: int, t: Any, day_i: in
              f'{_e(t.name)}<span style="font-size:{fs - 4}px;font-weight:700;opacity:.7"> · {_e(length)}</span></div>'
              if shown(c, "name") else "")
             + (f'<div style="font-size:{fs - 6}px;font-weight:800;opacity:.75;white-space:nowrap;overflow:hidden;'
-               f'text-overflow:ellipsis">{_e(place)}</div>' if place else "")
+               f'text-overflow:ellipsis">{_e(place)}</div>' if place else "") + co
             + (f'<div style="font-size:{fs - 4}px;font-style:italic;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
                f'{_e(title)}</div>' if show_title else "")
             + (_strip_remark(said, col_w, room - ((fs - 4) * LINE_H if show_title else 0), fs - 4, th) if said else ""))
@@ -864,16 +878,16 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
         f = min(1.0, h / 230)                     # a stream chunk with a deep cut has less room: smaller type
         place = " · ".join(x for x in ((week.day_name(day_i), when) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
         thumb = (f'<div style="position:relative;width:{th_w}px;height:{h - 40}px;flex:none;border-radius:8px;background:#2a1026 '
-                 f'center/cover;{bg}box-shadow:0 6px 18px #0009">{collab_pill(t, 20)}</div>' if shown(c, "thumb") else "")
-        if getattr(t, "collab", None) and not shown(c, "thumb"):          # no thumbnail to carry the collab tag: say it in the place line
-            place = " · ".join(x for x in (place, collab_with(t)) if x)
+                 f'center/cover;{bg}box-shadow:0 6px 18px #0009">{collab_pill(t, 20, names=False)}</div>' if shown(c, "thumb") else "")
+        col_w = WIDTH - 140 - (th_w + 34 if shown(c, "thumb") else 0) - 34 - _room_of(c, ctx, h)
+        co, co_h = collab_line(t, int(24 * f), col_w)                     # the partners in full, under the place line
         text = ((f'<div style="font-size:{int(44 * f)}px;font-weight:900">{_e(t.name)}</div>' if shown(c, "name") else "")
                 + (f'<div style="font-size:{int(28 * f)}px;color:{th["gold"]};font-weight:700;margin:2px 0 {int(8 * f)}px">'
-                   f'{_e(place)}</div>' if place else "")
+                   f'{_e(place)}</div>' if place else "") + co
                 + (f'<div style="font-size:{int(24 * f)}px;opacity:.85;font-style:italic;white-space:nowrap;overflow:hidden;'
                    f'text-overflow:ellipsis">{_e(title)}</div>' if shown(c, "title") and title else "")
-                + _remark(c, th, f, WIDTH - 140 - (th_w + 34 if shown(c, "thumb") else 0) - 34 - _room_of(c, ctx, h),
-                          h - 8 - LINE_H * ((44 * f if shown(c, "name") else 0) + (28 * f + 10 if place else 0)
+                + _remark(c, th, f, col_w,
+                          h - 8 - co_h - LINE_H * ((44 * f if shown(c, "name") else 0) + (28 * f + 10 if place else 0)
                                            + (24 * f if shown(c, "title") and title else 0))))
         return (f'<div style="{box}display:flex;gap:34px;align-items:center">{thumb}'
                 f'<div style="flex:1;min-width:0">{text}</div>{_side_host(c, ctx, h)}</div>')

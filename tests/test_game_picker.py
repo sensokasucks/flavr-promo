@@ -249,7 +249,7 @@ async def test_the_builders_collab_box(tmp_path):
         page = await (await c.get(f"/settings/tall?d={dkey}&t=tall1")).text()
         assert "🤝 with Sensoka and TofuIchigo" in page and "TofuIchigo https://twitch.tv/tofuichigo" in page
         await c.get(f"/settings/tall/picture?d={dkey}&t=tall1")
-        assert "COLLAB · with Sensoka and TofuIchigo" in poster.shooter.docs[-1]
+        assert "🤝 COLLAB with Sensoka and TofuIchigo" in poster.shooter.docs[-1]
         # unticked: Sensoka leaves, the tag stays
         await build(f"collab:{cid}", **{f"{cid}__collab_tags": "TofuIchigo"})
         row = store.collab_near(lulu, at, 60)
