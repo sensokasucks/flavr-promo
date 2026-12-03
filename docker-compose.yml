@@ -91,6 +91,12 @@ services:
       LINK_KEY: ${LINK_KEY:-}
       LIVE_URL: ${LIVE_URL:-}
       TEST_CHANNEL: ${TEST_CHANNEL:-}
+      # the website link (flavrpromo/sitelink.py, docs/SITE_LINK.md); off while SITE_URL is empty
+      SITE_URL: ${SITE_URL:-}
+      SITE_SYNC_KEY: ${SITE_SYNC_KEY:-}
+      SITE_ACCESS_ID: ${SITE_ACCESS_ID:-}
+      SITE_ACCESS_SECRET: ${SITE_ACCESS_SECRET:-}
+      SITE_EVERY_SEC: ${SITE_EVERY_SEC:-60}
     volumes:
       - flavr-promo-data:/data
       # where the nightly backups go. BACKUP_FOLDER empty = a volume on this PC (survives redeploys, NOT a

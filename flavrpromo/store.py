@@ -131,7 +131,7 @@ CURRENT_SERVER: contextvars.ContextVar[int] = contextvars.ContextVar("flavrpromo
 SHARED_KEYS = ("home_server", "allowed_servers", "pending_servers", "watcher_state", "data_heartbeat",
                "backup_", "youtube_deep_check", "title_games.", "game_words.", "signoff_last.", "host_cards",
                "host_templates", "host_said", "kobold", "tall_", "article_draft", "collab_detect", "promo.",
-               "test_")
+               "test_", "site_")
 # what a stream's row holds about its Discord post; per server (sessions for home, live_posts for others).
 # The same list as flavrpromo/link.py POST_FIELDS.
 POST_FIELDS = ("post_channel", "post_message", "extra_posts", "host", "host_game")
@@ -390,6 +390,12 @@ ADDED_COLUMNS = (
     # the partners its own title named, kept apart from the ones the link adds
     ("collabs", "link", "INTEGER NOT NULL DEFAULT 0"),
     ("collabs", "found", "TEXT NOT NULL DEFAULT '[]'"),
+    # the website (flavrpromo/sitelink.py, 2026-12-03): a talent's one-line tagline and short bio for their
+    # page there (edited on the website's dashboard), and merch.hidden = a server manager or the owner
+    # took that promo down on the website (it stays in the list, but no calendar, card or page shows it)
+    ("people", "tagline", "TEXT NOT NULL DEFAULT ''"),
+    ("people", "bio", "TEXT NOT NULL DEFAULT ''"),
+    ("merch", "hidden", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -1237,7 +1243,7 @@ class Store:
 
     # ── merch & sponsors (flavrpromo/merch.py) ─────────────────────────
     MERCH_FIELDS = ("kind", "name", "line", "link", "code", "picture", "starts", "ends", "days", "label",
-                    "hosts_ok", "added_by")
+                    "hosts_ok", "added_by", "hidden")
 
     def merch_add(self, person_id: int, **fields: Any) -> int:
         """A new merch / sponsor entry (fields already tidied by merch.add); returns its id."""
@@ -1268,6 +1274,57 @@ class Store:
             self._db.execute("DELETE FROM merch WHERE id=?", (row["id"],))
             self._db.commit()
         return row
+
+    def merch_row(self, row_id: int) -> Optional[Dict[str, Any]]:
+        """One entry by its own id (the website calls promos "m<id>"; flavrpromo/sitelink.py)."""
+        with self._lock:
+            r = self._db.execute("SELECT * FROM merch WHERE id=?", (int(row_id),)).fetchone()
+        return dict(r) if r else None
+
+    def merch_update(self, row_id: int, **fields: Any) -> None:
+        """Change any of MERCH_FIELDS of one entry (the website's promo edit; sitelink.py)."""
+        fields = {k: v for k, v in fields.items() if k in self.MERCH_FIELDS}
+        if not fields:
+            return
+        with self._lock:
+            self._db.execute(f"UPDATE merch SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
+                             (*fields.values(), int(row_id)))
+            self._db.commit()
+
+    def merch_delete(self, row_id: int) -> bool:
+        """Remove one entry by its own id (the website's Remove; sitelink.py)."""
+        with self._lock:
+            n = self._db.execute("DELETE FROM merch WHERE id=?", (int(row_id),)).rowcount
+            self._db.commit()
+        return bool(n)
+
+    def merch_set_hidden(self, row_id: int, hidden: bool) -> None:
+        """The website's Hide / Show (a server manager or the owner; sitelink.py)."""
+        with self._lock:
+            self._db.execute("UPDATE merch SET hidden=? WHERE id=?", (1 if hidden else 0, int(row_id)))
+            self._db.commit()
+
+    # ── the website's talent page facts (flavrpromo/sitelink.py) ───────
+    def set_profile(self, person_id: int, tagline: Optional[str] = None, bio: Optional[str] = None) -> None:
+        """people.tagline / people.bio (None = leave as it is)."""
+        fields = {k: v for k, v in (("tagline", tagline), ("bio", bio)) if v is not None}
+        if not fields:
+            return
+        with self._lock:
+            self._db.execute(f"UPDATE people SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
+                             (*fields.values(), person_id))
+            self._db.commit()
+
+    def rename_person(self, person_id: int, name: str) -> bool:
+        """A new display name (from the website). False when another person already has it (names are
+        unique, any case: the people_name index)."""
+        with self._lock:
+            try:
+                self._db.execute("UPDATE people SET name=? WHERE id=?", (name, person_id))
+            except sqlite3.IntegrityError:
+                return False
+            self._db.commit()
+        return True
 
     def manual(self, group: Optional[str] = None, server: Optional[int] = None) -> List[Dict[str, Any]]:
         """The hand-set weekly times (/friend schedule) of the people ``server`` follows."""

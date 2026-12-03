@@ -66,14 +66,17 @@ def _saved() -> Dict[str, Dict[str, str]]:
 
 
 def all_groups() -> Dict[str, Dict[str, Any]]:
-    """{key: {name, colour, builtin}} in order: FlaVR, Friends, then custom ones by name."""
+    """{key: {name, colour, blurb, builtin}} in order: FlaVR, Friends, then custom ones by name.
+    ``blurb`` is the short text the website shows under the group's name ("" = none; set on the
+    website's dashboard, flavrpromo/sitelink.py)."""
     saved = _saved()
     out: Dict[str, Dict[str, Any]] = {}
     defaults = _defaults()
     for k, d in defaults.items():
-        out[k] = {**d, **saved.get(k, {}), "builtin": True}
+        out[k] = {"blurb": "", **d, **saved.get(k, {}), "builtin": True}
     for k in sorted((k for k in saved if k not in defaults), key=lambda k: saved[k].get("name", k).lower()):
-        out[k] = {"name": saved[k].get("name") or k, "colour": saved[k].get("colour") or "#2ae0d4", "builtin": False}
+        out[k] = {"name": saved[k].get("name") or k, "colour": saved[k].get("colour") or "#2ae0d4",
+                  "blurb": saved[k].get("blurb") or "", "builtin": False}
     return out
 
 
@@ -130,14 +133,21 @@ def add(display: str, col: str = "#2ae0d4") -> str:
     return key
 
 
-def update(key: str, display: Optional[str] = None, col: Optional[str] = None) -> None:
-    """Rename a group or change its colour (the built-in three too); the key never changes."""
+BLURB_MAX = 300             # letters; the website's limit too (vtuberhq/sitedata.py BLURB_MAX)
+
+
+def update(key: str, display: Optional[str] = None, col: Optional[str] = None,
+           blurb: Optional[str] = None) -> None:
+    """Rename a group, change its colour or its website blurb (the built-in ones too); the key never
+    changes. ``blurb`` "" clears it, None leaves it."""
     saved = _saved()
     cur = dict(saved.get(key, {}))
     if display:
         cur["name"] = display.strip()[:40]
     if col:
         cur["colour"] = col
+    if blurb is not None:
+        cur["blurb"] = blurb.strip()[:BLURB_MAX]
     saved[key] = cur
     _store.put("groups", saved)
 

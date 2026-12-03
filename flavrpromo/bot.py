@@ -399,6 +399,26 @@ class PromoBot(discord.Client):
                 return False
         return True
 
+    async def may_manage(self, server_id: int, user_id: int) -> bool:
+        """Has this Discord user Manage Server (or Administrator, or owns it) in that server RIGHT NOW?
+        Asked by the website link (flavrpromo/sitelink.py EditApplier) before it saves a change a
+        manager made on the website. False when the bot isn't in that server (the test stack is only
+        in its own) or the person isn't a member. Reads the member from Discord when it isn't cached
+        (no members intent needed for one look-up)."""
+        guild = self.get_guild(int(server_id))
+        if guild is None:
+            return False
+        if int(getattr(guild, "owner_id", 0) or 0) == int(user_id):
+            return True
+        member = guild.get_member(int(user_id))
+        if member is None:
+            try:
+                member = await guild.fetch_member(int(user_id))
+            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
+                return False
+        perms = member.guild_permissions
+        return bool(perms.manage_guild or perms.administrator)
+
     async def adopt(self, guild: Any) -> None:
         """Start serving an allowed server the bot is in: remember it, give it the slash commands (a
         server's own copy shows up at once) and start its calendar loop. Safe to call again."""

@@ -1,0 +1,445 @@
+"""
+The website link (owner 2026-12-03, plan doc "FlaVR Promo on 5 Discord servers"; docs/SITE_LINK.md).
+
+The website (sensokasucks/vtuberhq-site, vtuberhq.com and test.vtuberhq.com) shows each server's
+groups, talents and their promos on a signed-in dashboard where talents, server managers and the owner
+can change them. This file is the bot's half of that link. **The connection always starts here**: the
+website never calls this PC. Every SITE_EVERY_SEC seconds it
+
+  1. asks the website for changes made there         GET  /api/sync/edits
+  2. checks each one AGAIN and saves it or refuses it (``EditApplier``; the website checked too, but a
+     broken-into website must not be able to write whatever it likes into this database)
+  3. says which ones it saved or refused              POST /api/sync/edits/ack
+  4. sends the newest data when anything changed      POST /api/sync/snapshot (``build_snapshot``)
+
+Every request is signed with SITE_SYNC_KEY exactly as the website checks it (vtuberhq/sync.py, its
+docs/SYNC.md): header X-VHQ-Time (unix seconds) and X-VHQ-Signature = hex HMAC-SHA256 of
+"<time>\\n<METHOD>\\n<path with query>\\n" + body. The TEST website also sits behind Cloudflare Access,
+so the test stack sends an Access service token too (SITE_ACCESS_ID / SITE_ACCESS_SECRET).
+
+What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both in step):
+  servers  every server this bot serves (store.servers); the TEST stack marks its own server "test"
+  groups   each server's groups (flavrpromo/groups.py, per server). Group keys are one list for the whole
+           website (they become subdomains): the home server's keep their key ("flavr"), every other
+           server's get "-" + the last 4 digits of its id ("main-4821"). ``site_key`` / ``GroupMap``.
+  talents  the master list (store.everyone), id = people.id, with the groups of every server that
+           follows them and doesn't hide them, discord_id = people.discord_user (so they get "My page"),
+           tagline / bio (people columns), promos = their merch rows (flavrpromo/merch.py), every field,
+           id = merch.id as text ("12"); promos made on the website have ids starting "s-" until the
+           next push. The promo object (agreed with the "My promos page" work on the website,
+           2026-12-03): id, kind, title (= name), url (= link, "" allowed), line, code, picture, starts,
+           ends, days (list of dates), label, hosts_ok, hidden.
+  edits_through  the newest website change already handled (kv "site_edits_through"), so the website
+           stops laying it over the pushed data.
+
+Who may make which change (``EditApplier.check``), the same rules as the website:
+  group_update                 the owner (OWNER_ID), or Manage Server in the group's server
+  talent_update, promo_add / promo_update / promo_remove   the owner, the talent themselves
+                               (people.discord_user), or Manage Server in a server that follows them
+  promo_hide                   the owner or Manage Server in a server that follows them
+Manage Server is asked of Discord itself at that moment (``may_manage`` in flavrpromo/bot.py's half:
+the member's permissions in that server), so a manager who lost the role can't change anything even
+if the website still thinks they can.
+
+Runs in the DISCORD half (PROMO_ROLE discord or all; flavrpromo/__main__.py starts ``SiteLink.run``
+after the bot is ready), because checking a manager needs Discord. Off while SITE_URL or SITE_SYNC_KEY
+is empty. The data half never touches it.
+
+kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
+  site_edits_through  int, newest website edit id handled
+  site_promo_ids      {"s-…": merch id}: promos made on the website, so an update, Remove or Hide of one
+                      that arrives before the next push still finds its row
+  site_status         {"pushed": unix s, "pulled": unix s, "error": "", "talents": n}: for /status
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import re
+import time
+from datetime import date
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+from . import groups
+from .store import Store
+
+log = logging.getLogger("flavrpromo.sitelink")
+
+PUSH_AT_LEAST = 300          # seconds: send the data again after this long even when nothing changed
+                             # (the website calls data older than 10 minutes stale: vtuberhq dash_pages.sync_chip)
+TIMEOUT = 30                 # seconds for one request to the website
+MAX_KEY = 31                 # the website's group key limit (vtuberhq/groups.py KEY_RE: 1 + 30)
+SNOWFLAKE_RE = re.compile(r"^[0-9]{15,21}$")
+PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
+# the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
+NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
+TITLE_MAX = 40               # a group's name (flavrpromo/groups.py keeps 40)
+PROMO_URL_MAX = 300          # the website's limit for a promo link / picture link
+
+
+def signature(key: str, stamp: str, method: str, path_qs: str, body: bytes) -> str:
+    """The X-VHQ-Signature value; the same function as vtuberhq/sync.py ``signature`` on the website."""
+    msg = f"{stamp}\n{method.upper()}\n{path_qs}\n".encode() + body
+    return hmac.new(key.encode(), msg, hashlib.sha256).hexdigest()
+
+
+def site_key(key: str, server_id: int, home: int) -> str:
+    """A group's key on the website: as it is for the home server, "<key>-<last 4 digits>" for others
+    (cut so the whole stays within the website's 31 characters)."""
+    if int(server_id) == int(home):
+        return key[:MAX_KEY]
+    tail = "-" + str(server_id)[-4:]
+    return key[:MAX_KEY - len(tail)].rstrip("-") + tail
+
+
+class GroupMap:
+    """Website group key <-> (server id, group key) for every server, built from the current groups.
+    Used by ``build_snapshot`` (to name groups) and ``EditApplier`` (to find the group an edit means)."""
+
+    def __init__(self, store: Store):
+        self.by_site: Dict[str, Tuple[int, str]] = {}
+        self.info: Dict[str, Dict[str, Any]] = {}
+        self.server_names: Dict[int, str] = {}
+        home = store.server
+        rows = store.servers()
+        if home and not any(int(r["id"]) == home for r in rows):
+            rows.insert(0, {"id": home, "name": ""})        # home before the bot first saw it in Discord
+        for s in rows:
+            sid = int(s["id"])
+            self.server_names[sid] = s.get("name") or str(sid)
+            with store.as_server(sid):
+                for key, g in groups.all_groups().items():
+                    sk = site_key(key, sid, home)
+                    if sk in self.by_site:          # two keys that cut down the same: first one wins
+                        continue
+                    self.by_site[sk] = (sid, key)
+                    self.info[sk] = g
+
+    def of(self, server_id: int, key: str) -> Optional[str]:
+        return next((sk for sk, v in self.by_site.items() if v == (int(server_id), key)), None)
+
+
+def _promo(row: Dict[str, Any]) -> Dict[str, Any]:
+    """One merch row as a website promo (the promo object at the top of this file)."""
+    from .merch import days_of, label_of     # merch.py imports discord: only load it when needed
+    return {"id": str(row["id"]), "kind": row["kind"], "title": str(row["name"]),
+            "url": str(row.get("link") or "")[:PROMO_URL_MAX], "line": row.get("line") or "",
+            "code": row.get("code") or "", "picture": str(row.get("picture") or "")[:PROMO_URL_MAX],
+            "starts": row.get("starts") or "", "ends": row.get("ends") or "", "days": days_of(row),
+            "label": label_of(row), "hosts_ok": bool(row.get("hosts_ok")), "hidden": bool(row.get("hidden"))}
+
+
+def build_snapshot(store: Store, test_server: int = 0) -> Dict[str, Any]:
+    """Everything the website shows, in its push format (top of this file). ``test_server``: the
+    TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none."""
+    gm = GroupMap(store)
+    servers = [{"id": str(sid), "name": name, "test": bool(test_server) and sid == test_server}
+               for sid, name in gm.server_names.items() if sid]
+    group_list = [{"key": sk, "title": g.get("name") or sk, "home_server": str(gm.by_site[sk][0]),
+                   "blurb": g.get("blurb") or "", "colour": g.get("colour") or ""}
+                  for sk, g in gm.info.items() if gm.by_site[sk][0]]
+    merch_by: Dict[int, List[Dict[str, Any]]] = {}
+    for r in store.merch():
+        merch_by.setdefault(int(r["person_id"]), []).append(r)
+    talents = []
+    for p in store.everyone():
+        keys = []
+        for f in store.followers(p["id"]):
+            sk = gm.of(f["server_id"], f["grp"])
+            if sk and not f["hidden"] and sk not in keys:
+                keys.append(sk)
+        promos = [_promo(r) for r in merch_by.get(int(p["id"]), [])]
+        talents.append({"id": str(p["id"]), "name": p["name"], "discord_id": p.get("discord_user") or "",
+                        "groups": keys, "tagline": p.get("tagline") or "", "bio": p.get("bio") or "",
+                        "promos": promos})
+    return {"servers": servers, "groups": group_list, "talents": talents,
+            "edits_through": int(store.get("site_edits_through") or 0)}
+
+
+# ── checking and saving the website's changes ─────────────────────────
+def _text(value: Any, limit: int, multiline: bool = False) -> Optional[str]:
+    """A string with control characters dropped (newlines kept when ``multiline``), trimmed and cut;
+    None when it isn't a string at all."""
+    if not isinstance(value, str):
+        return None
+    if not multiline:
+        value = value.replace("\r", " ").replace("\n", " ").replace("\t", " ")    # one line: breaks become spaces
+    keep = "".join(c for c in value if c.isprintable() or (multiline and c == "\n"))
+    if multiline:
+        keep = re.sub(r"\n{3,}", "\n\n", keep)
+    return keep.strip()[:limit]
+
+
+def _date(value: Any) -> Optional[str]:
+    """'YYYY-MM-DD' of a real date, "" for none, None when it is something else."""
+    if value in ("", None):
+        return ""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return None
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return None
+    return value
+
+
+class Refused(Exception):
+    """An edit that won't be saved; the text goes back to the website (shown under "Latest changes")."""
+
+
+class EditApplier:
+    """Checks and saves one website change at a time. ``may_manage(server_id, user_id)`` answers
+    "has this Discord user Manage Server there right now" (flavrpromo/__main__.py gives it the bot's
+    ``may_manage``); ``owner_id`` is OWNER_ID."""
+
+    def __init__(self, store: Store, owner_id: int, may_manage: Callable[[int, int], Awaitable[bool]]):
+        self.store, self.owner_id, self.may_manage = store, int(owner_id or 0), may_manage
+
+    async def apply(self, edit: Dict[str, Any]) -> None:
+        """Save ``edit`` (one entry of GET /api/sync/edits) or raise Refused."""
+        op, data, by = edit.get("op"), edit.get("data"), edit.get("by")
+        if not isinstance(data, dict) or not isinstance(by, str) or not SNOWFLAKE_RE.match(by):
+            raise Refused("not understood")
+        uid = int(by)
+        if op == "group_update":
+            await self._group(data, uid)
+        elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide"):
+            person = self._person(data.get("talent"))
+            await self._may_change_talent(person, uid, manager_only=op == "promo_hide")
+            await getattr(self, "_" + op)(person, data, uid)
+        else:
+            raise Refused("not understood")
+
+    # who may
+    async def _manages_any(self, uid: int, servers: List[int]) -> bool:
+        for sid in servers:
+            if sid and await self.may_manage(sid, uid):
+                return True
+        return False
+
+    async def _may_change_talent(self, person: Dict[str, Any], uid: int, manager_only: bool) -> None:
+        if uid == self.owner_id:
+            return
+        if not manager_only and person.get("discord_user") and person["discord_user"] == str(uid):
+            return
+        servers = [int(f["server_id"]) for f in self.store.followers(person["id"])]
+        if not await self._manages_any(uid, servers):
+            raise Refused("not allowed (Manage Server is needed in one of their servers)")
+
+    def _person(self, tid: Any) -> Dict[str, Any]:
+        if not isinstance(tid, str) or not tid.isdigit():
+            raise Refused("unknown talent")
+        person = next((p for p in self.store.everyone() if p["id"] == int(tid)), None)
+        if person is None:
+            raise Refused("that talent is no longer followed")
+        return person
+
+    # the changes
+    async def _group(self, data: Dict[str, Any], uid: int) -> None:
+        found = GroupMap(self.store).by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
+        if found is None:
+            raise Refused("that group no longer exists")
+        sid, key = found
+        if uid != self.owner_id and not await self.may_manage(sid, uid):
+            raise Refused("not allowed (Manage Server is needed in that server)")
+        title = _text(data["title"], TITLE_MAX) if "title" in data else None
+        blurb = _text(data["blurb"], groups.BLURB_MAX, multiline=True) if "blurb" in data else None
+        colour = groups.parse_colour(data["colour"]) if isinstance(data.get("colour"), str) else None
+        if "title" in data and not title:
+            raise Refused("a group needs a name")
+        if "colour" in data and colour is None:
+            raise Refused("not a colour")
+        with self.store.as_server(sid):
+            groups.update(key, display=title, col=colour, blurb=blurb)
+
+    async def _talent_update(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        name = _text(data["name"], NAME_MAX) if "name" in data else None
+        if "name" in data:
+            if not name:
+                raise Refused("a name can't be empty")
+            if name != person["name"] and not self.store.rename_person(person["id"], name):
+                raise Refused("that name is already taken")
+        tagline = _text(data["tagline"], TAGLINE_MAX) if "tagline" in data else None
+        bio = _text(data["bio"], BIO_MAX, multiline=True) if "bio" in data else None
+        self.store.set_profile(person["id"], tagline=tagline, bio=bio)
+
+    @staticmethod
+    def _promo_fields(p: Any) -> Dict[str, Any]:
+        """A website promo object checked field by field into merch columns (the same limits as /me promo
+        add, flavrpromo/merch.py ``add``), or Refused. Fields left out count as empty."""
+        from .merch import AD_LABELS, KINDS, MAX_CODE, MAX_DAYS, MAX_LINE, MAX_NAME, one_line
+        if not isinstance(p, dict):
+            raise Refused("not understood")
+        kind = p.get("kind")
+        name = one_line(_text(p.get("title"), MAX_NAME * 2) or "", MAX_NAME)
+        if kind not in KINDS or not name:
+            raise Refused("a promo needs a kind and a name")
+
+        def link(field: str) -> str:
+            url = p.get(field) or ""
+            if not isinstance(url, str) or len(url) > PROMO_URL_MAX or any(c in url for c in " \"'<>\\`"):
+                raise Refused(f"the {field} isn't a usable link")
+            if url and not url.lower().startswith(("https://", "http://")):
+                raise Refused(f"the {field} has to start with https://")
+            return url
+        starts, ends = _date(p.get("starts")), _date(p.get("ends"))
+        raw_days = p.get("days") or []
+        days = [_date(d) for d in raw_days] if isinstance(raw_days, list) else [None]
+        if starts is None or ends is None or None in days or len(days) > MAX_DAYS:
+            raise Refused("a date couldn't be read")
+        if starts and ends and ends < starts:
+            raise Refused("the end date is before the start date")
+        sponsor = kind == "sponsor"
+        label = p.get("label") if p.get("label") in AD_LABELS else AD_LABELS[0]
+        return {"kind": kind, "name": name, "link": link("url"), "picture": link("picture"),
+                "line": one_line(_text(p.get("line"), MAX_LINE * 2) or "", MAX_LINE),
+                "code": one_line(_text(p.get("code"), MAX_CODE * 2) or "", MAX_CODE),
+                "starts": starts, "ends": ends, "days": ",".join(sorted(set(d for d in days if d))) if sponsor else "",
+                "label": label if sponsor else "", "hosts_ok": 1 if sponsor and p.get("hosts_ok") is True else 0}
+
+    async def _promo_add(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        from .merch import MAX_ITEMS
+        p = data.get("promo")
+        fields = self._promo_fields(p)
+        if len(self.store.merch(person["id"])) >= MAX_ITEMS:
+            raise Refused(f"{person['name']} already has {MAX_ITEMS} promos")
+        row_id = self.store.merch_add(person_id=person["id"], hidden=1 if p.get("hidden") is True else 0,
+                                      added_by=f"website:{uid}", **fields)
+        pid = p.get("id")
+        if isinstance(pid, str) and pid.startswith("s-") and PROMO_ID_RE.match(pid):
+            ids = dict(self.store.get("site_promo_ids") or {})
+            ids[pid] = row_id
+            self.store.put("site_promo_ids", dict(list(ids.items())[-500:]))     # keep the newest 500
+
+    async def _promo_update(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """Every field of one promo except hidden (that is promo_hide, managers only)."""
+        p = data.get("promo")
+        row = self._row(person, p.get("id") if isinstance(p, dict) else None)
+        self.store.merch_update(row["id"], **self._promo_fields(p))
+
+    def _row(self, person: Dict[str, Any], pid: Any) -> Dict[str, Any]:
+        """The merch row a website promo id means, checked to be this talent's."""
+        row_id = None
+        if isinstance(pid, str) and PROMO_ID_RE.match(pid):
+            row_id = (self.store.get("site_promo_ids") or {}).get(pid) if pid.startswith("s-") else int(pid)
+        row = self.store.merch_row(row_id) if row_id else None
+        if row is None or int(row["person_id"]) != int(person["id"]):
+            raise Refused("that promo is already gone")
+        return row
+
+    async def _promo_remove(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        self.store.merch_delete(self._row(person, data.get("promo"))["id"])
+
+    async def _promo_hide(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        if not isinstance(data.get("hidden"), bool):
+            raise Refused("not understood")
+        self.store.merch_set_hidden(self._row(person, data.get("promo"))["id"], data["hidden"])
+
+
+# ── talking to the website ─────────────────────────────────────────────
+class SiteLink:
+    """One per bot (flavrpromo/__main__.py, Discord half), only when ``on(settings)``. ``run`` loops
+    forever; ``tick`` is one round (tests call it with a fake ``http``)."""
+
+    def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None):
+        self.settings, self.store, self.applier = settings, store, applier
+        self.http = http                    # aiohttp.ClientSession, made in ``run`` when None
+        self._last_sent = ""                # the last snapshot sent (JSON text), to skip unchanged pushes
+        self._last_push = 0.0
+
+    @staticmethod
+    def on(settings: Any) -> bool:
+        return bool(settings.site_url and settings.site_sync_key)
+
+    async def _call(self, method: str, path: str, payload: Any = None) -> Any:
+        body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+        stamp = str(int(time.time()))
+        headers = {"X-VHQ-Time": stamp,
+                   "X-VHQ-Signature": signature(self.settings.site_sync_key, stamp, method, path, body),
+                   "User-Agent": "FlaVR-Promo-site-link"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+        if self.settings.site_access_id and self.settings.site_access_secret:
+            headers["CF-Access-Client-Id"] = self.settings.site_access_id
+            headers["CF-Access-Client-Secret"] = self.settings.site_access_secret
+        async with self.http.request(method, self.settings.site_url + path, data=body or None,
+                                     headers=headers) as resp:
+            text = await resp.text()
+            if resp.status != 200:
+                raise RuntimeError(f"{method} {path}: HTTP {resp.status} {text[:200]}")
+            try:
+                return json.loads(text)
+            except ValueError:
+                raise RuntimeError(f"{method} {path}: the answer wasn't JSON (a sign-in page? "
+                                   "check SITE_ACCESS_ID / SITE_ACCESS_SECRET)")
+
+    async def tick(self) -> Dict[str, int]:
+        """One round: pull, check + save, ack, push. Returns counts (for tests and the log)."""
+        got = await self._call("GET", "/api/sync/edits")
+        edits = [e for e in (got.get("edits") if isinstance(got, dict) else None) or []
+                 if isinstance(e, dict) and isinstance(e.get("id"), int)]
+        done, refused = [], []
+        for e in sorted(edits, key=lambda e: e["id"]):
+            try:
+                await self.applier.apply(e)
+                done.append(e["id"])
+                log.info("Website change %s saved: %s by %s", e["id"], e.get("op"), e.get("by_name") or e.get("by"))
+            except Refused as why:
+                refused.append({"id": e["id"], "reason": str(why)[:200]})
+                log.info("Website change %s refused (%s): %s", e["id"], e.get("op"), why)
+            except Exception as err:            # a bug here must not block every later change
+                refused.append({"id": e["id"], "reason": "the bot couldn't save it"})
+                log.exception("Website change %s failed: %s", e["id"], err)
+        if edits:
+            through = max(int(self.store.get("site_edits_through") or 0), *(e["id"] for e in edits))
+            self.store.put("site_edits_through", through)
+            await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused})
+        snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0)
+        text = json.dumps(snap, sort_keys=True)
+        pushed = 0
+        if text != self._last_sent or time.time() - self._last_push > PUSH_AT_LEAST:
+            await self._call("POST", "/api/sync/snapshot", snap)
+            self._last_sent, self._last_push, pushed = text, time.time(), 1
+        status = dict(self.store.get("site_status") or {})
+        status.update({"pulled": time.time(), "error": "", "talents": len(snap["talents"])})
+        if pushed:
+            status["pushed"] = self._last_push
+        self.store.put("site_status", status)
+        return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    async def run(self) -> None:
+        """Forever: a round every SITE_EVERY_SEC seconds. A failed round is logged (once per kind of
+        error, so a website that is down doesn't fill the log) and tried again next time."""
+        import aiohttp
+        own = self.http is None
+        if own:
+            self.http = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=TIMEOUT))
+        log.info("Website link on: %s every %s s", self.settings.site_url, self.settings.site_every)
+        last_error = ""
+        try:
+            while True:
+                try:
+                    counts = await self.tick()
+                    if last_error:
+                        log.info("Website link works again")
+                    last_error = ""
+                    if counts["done"] or counts["refused"]:
+                        log.info("Website: %d change(s) saved, %d refused", counts["done"], counts["refused"])
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    msg = str(err) or type(err).__name__
+                    if msg != last_error:
+                        log.warning("Website link: %s (trying again every %s s)", msg, self.settings.site_every)
+                    last_error = msg
+                    status = dict(self.store.get("site_status") or {})
+                    status["error"] = msg[:300]
+                    self.store.put("site_status", status)
+                await asyncio.sleep(self.settings.site_every)
+        finally:
+            if own:
+                await self.http.close()

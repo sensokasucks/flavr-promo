@@ -1,0 +1,100 @@
+# The website link (bot → vtuberhq.com)
+
+The bot sends the website the servers, groups, talents and their promos, so the website's dashboard
+shows real data instead of the made-up demo. Changes people make on the website (a group's name, blurb
+or colour; a talent's name, tagline and bio; promos added, removed or hidden) come back here, are
+checked again, and are saved into the bot's own database. Code: `flavrpromo/sitelink.py`. The website's
+side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
+step).
+
+* **Home always starts the connection.** The website never calls your PC; no port opens on the router.
+* Every request is signed with `SITE_SYNC_KEY`, a long random word both sides share. Without it the
+  website refuses the request; with an old timestamp too (5 minutes).
+* Every change from the website is checked again here before it is saved: the talent themselves,
+  someone with **Manage Server** in a server that follows them (asked of Discord at that moment), or
+  you (`OWNER_ID`). Anything else is refused, and the website shows the reason under "Latest changes".
+* Off until `SITE_URL` and `SITE_SYNC_KEY` both have a value.
+
+**Test first.** Hook up the **test** bot stack to the **test** website (test.vtuberhq.com). The live
+bot and the live website come later, on your word, with their own key.
+
+## What you need
+
+* The website's test stack running with sign-in (vtuberhq-site `docs/SIGN_IN.md`).
+* The bot's test stack (`docs/TEST_STACK.md`), with a copy of the live data (Backups page →
+  **Copy from the live bot**).
+* About 15 minutes.
+
+## Part 1: make the shared key (1 minute)
+
+1. In your password manager, make a new random password: **40 characters, letters and digits only**
+   (no symbols, so nothing breaks in Portainer).
+2. Save it as "VTuberHQ test sync key". This is `SITE_SYNC_KEY` for both stacks below.
+
+## Part 2: a Cloudflare service token (the test website is behind Cloudflare Access)
+
+The bot isn't a person and can't type the email code, so it gets its own pass.
+
+1. Open https://one.dash.cloudflare.com → your team (polished-surf-9049).
+2. Left menu: **Access controls** → **Service credentials** → **Service Tokens** tab →
+   **Create Service Token**.
+3. Name: `flavr-promo-test`. Duration: **Non-expiring**. **Generate token**.
+4. Copy the **Client ID** and the **Client Secret** into your password manager. Cloudflare shows the
+   secret only this once. They are `SITE_ACCESS_ID` and `SITE_ACCESS_SECRET`.
+5. Left menu: **Access controls** → **Applications** → the test site's application (test.vtuberhq.com)
+   → **Edit** (or the three dots → **Edit**) → **Policies** tab.
+6. **Add a policy** (or **Create new policy**): Policy name `bot sync`, **Action: Service Auth**.
+   Under **Include**: Selector **Service Token**, Value `flavr-promo-test`. **Save**.
+   Make sure the application lists this policy as well as your email one, and **Save** the application.
+
+## Part 3: the website's test stack (Portainer, Nanode)
+
+1. Portainer → environment **vtuberhq-front** → **Stacks** → `vtuberhq-site-test` → **Editor**.
+2. **Environment variables** → **Advanced mode**, add:
+   ```
+   SITE_SYNC_KEY=the key from part 1
+   ```
+3. **Update the stack**. The log shows `Home bot sync address on (/api/sync)`.
+
+## Part 4: the bot's test stack (Portainer, home PC)
+
+1. Portainer → your home environment → **Stacks** → the FlaVR Promo **test** stack → **Editor**.
+2. **Repository reference**: the branch to try (after the merge: `refs/heads/main`).
+3. **Environment variables** → **Advanced mode**, add:
+   ```
+   SITE_URL=https://test.vtuberhq.com
+   SITE_SYNC_KEY=the key from part 1
+   SITE_ACCESS_ID=the Client ID from part 2
+   SITE_ACCESS_SECRET=the Client Secret from part 2
+   ```
+4. **Update the stack** with **Re-pull image and redeploy** on.
+5. The Discord container's log (the one without `-data`) shows
+   `Website link on: https://test.vtuberhq.com every 60 s`. No warning after it = it works.
+
+## Part 5: try it
+
+1. Open https://test.vtuberhq.com/dashboard and sign in. The orange "Made-up data" note is gone, and
+   the overview shows your real servers, groups and talents. "Last sent from home" shows a time.
+2. Change a group's blurb on the website. Within a minute the change shows as **done** under "Latest
+   changes", and the group's details in the bot carry it (`/group list`).
+3. Add a promo on a talent page. Within a minute `/friend promo list` shows it in Discord.
+4. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
+   things: the test bot is only in the test server, so it can't confirm Manage Server in the live
+   servers, and changes from live-server managers come back **refused**. That is expected on test.
+
+## When something goes wrong
+
+| What the bot log says | Why | Fix |
+|---|---|---|
+| `Website link off: SITE_URL and SITE_SYNC_KEY both need a value` | One of the two is empty | Part 4 step 3 |
+| `HTTP 401 bad signature` | The keys on the two stacks differ | Paste the same key into both (parts 3 and 4) |
+| `HTTP 401 missing or stale X-VHQ-Time` | The PC's clock is more than 5 minutes off | Switch on automatic time on the PC |
+| `HTTP 403` or `the answer wasn't JSON (a sign-in page?)` | Cloudflare Access didn't accept the service token | Part 2 steps 5 and 6; check the ID and secret in part 4 |
+| `HTTP 404` | Sync is off on the website (`SITE_SYNC_KEY` missing or shorter than 32) | Part 3 |
+| A change shows **refused** on the website | The bot checked and said no; the reason is shown | Usually expected (see part 5 step 4) |
+
+## Going live later (only on your word)
+
+A **new** key (part 1 again, saved as the live one), `SITE_SYNC_KEY` on the live website stack and on
+the live bot stack, `SITE_URL=https://vtuberhq.com` on the live bot, and **no** `SITE_ACCESS_*` (the
+live website isn't behind Access).

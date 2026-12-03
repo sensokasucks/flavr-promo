@@ -26,7 +26,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, link, settings_page, tall_page
+from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, link, settings_page, sitelink, tall_page
 from .backup import Backups, restore_pending
 from .bot import PromoBot
 from .calendar_post import CalendarPoster
@@ -224,6 +224,12 @@ async def main() -> int:
                  asyncio.create_task(after_ready(poster.run), name="calendar"),
                  asyncio.create_task(after_ready(bot.promo.run), name="community"),
                  asyncio.create_task(after_ready(backups.run), name="backups")]      # after ready: a failure DMs the owner
+        # the website link (flavrpromo/sitelink.py, docs/SITE_LINK.md): off while SITE_URL / SITE_SYNC_KEY are empty
+        if sitelink.SiteLink.on(s):
+            site = sitelink.SiteLink(s, store, sitelink.EditApplier(store, s.owner_id, bot.may_manage))
+            tasks.append(asyncio.create_task(after_ready(site.run), name="website"))
+        elif s.site_url or s.site_sync_key:
+            log.warning("Website link off: SITE_URL and SITE_SYNC_KEY both need a value (docs/SITE_LINK.md).")
         # The test stack leaves the platforms alone unless TEST_CHECKS is on: its data is a copy of the
         # live bot's, and checking everyone twice would spend the YouTube quota twice (docs/TEST_STACK.md)
         checks_on = not s.test_mode or s.test_checks

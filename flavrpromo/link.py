@@ -1,6 +1,6 @@
 """
-The link between the two containers of the stack (owner 2026-12-03: "split it in three"; the third,
-the website link, comes with the public site).
+The link between the two containers of the stack (owner 2026-12-03: "split it in three"; the third
+part, the website link, is flavrpromo/sitelink.py and runs inside the Discord container).
 
 PROMO_ROLE picks what one container does (flavrpromo/__main__.py):
   all      everything in one program, as before the split (the default, so a plain
