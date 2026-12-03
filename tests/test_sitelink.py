@@ -199,3 +199,64 @@ async def test_one_round_pulls_checks_acks_and_pushes():
     site.edits = []
     assert (await link.tick())["pushed"] == 0          # nothing changed: nothing sent
     assert s.get("site_status")["talents"] == 2
+
+
+# ── the talent page facts (2026-12-03, the website's public pages) ─────
+def test_snapshot_carries_talent_page_facts():
+    s, mochi, kuro = world()
+    now = 1796300000.0                                      # a Thursday, 2026-12-03 in New York
+    s.add_account(mochi, "twitch", "mochitv")
+    s.add_account(mochi, "youtube", "@mochiyt")
+    s.set_x(mochi, "mochi_x")
+    s.signoff_add(mochi, "otsu-mochi", "🌙")
+    live = s.start_session(kuro, now - 600, title="Boss rush", url="https://kick.com/kuro", game="Elden Ring")
+    done = s.start_session(mochi, now - 86400, title="Farm day", url="https://twitch.tv/mochitv")
+    s.update_session(done, ended_at=now - 80000, vod_url="https://twitch.tv/videos/1")
+    s.replace_scheduled(mochi, "twitch", [{"key": "a", "at": now + 3600, "title": "Art night"},
+                                          {"key": "b", "at": now - 86400 + 300, "title": "Farm day"}], now=now - 2 * 86400)
+    s.replace_scheduled(mochi, "youtube", [{"key": "c", "at": now + 3600 + 60, "title": "Art night (YT)"}], now=now - 86400)
+    s.add_manual(kuro, 5, 20 * 60, "Friday games")          # Fridays 8 PM
+    snap = build_snapshot(s, tz="America/New_York", now=now)
+    assert snap["tz"] == "America/New_York"
+    t = {t["name"]: t for t in snap["talents"]}
+    m, k = t["Mochi"], t["Kuro"]
+    assert m["x_handle"] == "mochi_x" and m["x_feed"] is True and m["links"] == []
+    assert {c["url"] for c in m["channels"]} == {"https://twitch.tv/mochitv", "https://www.youtube.com/@mochiyt"}
+    assert m["signoffs"] == [{"line": "otsu-mochi", "emoji": "🌙"}]
+    assert [x["title"] for x in m["streams"]] == ["Art night"]      # twin on YouTube folded, the done one left out
+    assert m["past"][0]["url"] == "https://twitch.tv/videos/1" and m["live"] is None
+    assert k["live"]["title"] == "Boss rush" and k["live"]["since"] == int(now - 600)
+    assert k["streams"][0]["title"] == "Friday games"
+    assert json.dumps(snap)                                  # plain JSON all the way down
+
+
+async def test_talent_page_fields_from_the_website():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    s.signoff_add(mochi, "old line")
+    s.signoff_add(mochi, "keep me", "✨")
+    keep_id = [r["id"] for r in s.signoffs(mochi) if r["line"] == "keep me"][0]
+    await a.apply({"op": "talent_update", "by": str(TALENT), "data": {
+        "talent": str(mochi), "x_handle": "new_x", "x_feed": False,
+        "links": [{"label": "Rumble", "url": "https://rumble.com/c/mochi"}, {"label": "", "url": "https://niche.example"}],
+        "signoffs": [{"line": "keep me", "emoji": "🌙"}, {"line": "brand new", "emoji": ""}]}})
+    p = next(p for p in s.everyone() if p["id"] == mochi)
+    assert p["x_handle"] == "new_x" and p["x_feed"] == 0
+    assert json.loads(p["links"])[0] == {"label": "Rumble", "url": "https://rumble.com/c/mochi"}
+    rows = s.signoffs(mochi)
+    assert [(r["line"], r["emoji"]) for r in rows] == [("keep me", "🌙"), ("brand new", "")]
+    assert rows[0]["id"] == keep_id                          # an unchanged line keeps its row
+    for bad in ({"x_handle": "not a handle!"}, {"links": [{"url": "javascript:alert(1)"}]},
+                {"links": [{"url": "http://plain.example"}]}, {"signoffs": [{"line": ""}]},
+                {"x_feed": "yes"}, {"links": [{"url": "https://a.example"}] * 13}):
+        try:
+            await a.apply({"op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), **bad}})
+        except Refused:
+            continue
+        raise AssertionError(f"accepted {bad}")
+    assert next(p for p in s.everyone() if p["id"] == mochi)["x_handle"] == "new_x"     # nothing changed
+    try:
+        await a.apply({"op": "talent_update", "by": str(STRANGER), "data": {"talent": str(mochi), "x_handle": "evil"}})
+        raise AssertionError("a stranger changed it")
+    except Refused:
+        pass

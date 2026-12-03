@@ -29,12 +29,21 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            next push. The promo object (agreed with the "My promos page" work on the website,
            2026-12-03): id, kind, title (= name), url (= link, "" allowed), line, code, picture, starts,
            ends, days (list of dates), label, hosts_ok, hidden.
+  talent page facts (2026-12-03, the website's public talent and group pages; ``_facts``):
+           x_handle, x_feed (people.x_feed), main_platform, links (people.links: the talent's own links,
+           any https site), channels (their Twitch / YouTube / Kick accounts as links), signoffs (signoffs
+           table: [{line, emoji}]), games (most-streamed in the last GAMES_DAYS days), live (the open
+           stream or null), streams (planned: platform schedules + /friend schedule weekly times for
+           the next AHEAD_DAYS days, collab = a confirmed collab), past (finished in the last
+           BEHIND_DAYS days, url = the VOD when there is one). Times are unix seconds.
+  tz       the bot's TZ (the website's default time zone for its group pages)
   edits_through  the newest website change already handled (kv "site_edits_through"), so the website
            stops laying it over the pushed data.
 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
-  talent_update, promo_add / promo_update / promo_remove   the owner, the talent themselves
+  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs),
+  promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
   promo_hide                   the owner or Manage Server in a server that follows them
 Manage Server is asked of Discord itself at that moment (``may_manage`` in flavrpromo/bot.py's half:
@@ -61,7 +70,7 @@ import json
 import logging
 import re
 import time
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
@@ -79,6 +88,16 @@ PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's mer
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
 TITLE_MAX = 40               # a group's name (flavrpromo/groups.py keeps 40)
 PROMO_URL_MAX = 300          # the website's limit for a promo link / picture link
+# talent page facts (``_facts``); the website keeps at most MAX_STREAMS 30 / MAX_PAST 14 / MAX_GAMES 10
+# per talent (vtuberhq/sitedata.py), so this side never sends more
+AHEAD_DAYS = 8               # planned streams this far ahead
+BEHIND_DAYS = 8              # finished streams this far back
+GAMES_DAYS = 90              # games counted over this many days
+MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
+TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
+LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
+X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+MATCH_WINDOW = 2 * 3600      # a planned time this close to a real start (or a collab row) is the same stream
 
 
 def signature(key: str, stamp: str, method: str, path_qs: str, body: bytes) -> str:
@@ -133,9 +152,115 @@ def _promo(row: Dict[str, Any]) -> Dict[str, Any]:
             "label": label_of(row), "hosts_ok": bool(row.get("hosts_ok")), "hidden": bool(row.get("hidden"))}
 
 
-def build_snapshot(store: Store, test_server: int = 0) -> Dict[str, Any]:
+def channel_url(acc: Dict[str, Any]) -> str:
+    """A platform account (accounts row) as a link to the channel, or "" for an odd one."""
+    handle = str(acc.get("handle") or "").strip()
+    pid = str(acc.get("platform_id") or "")
+    if not handle and not pid:
+        return ""
+    if acc["platform"] == "twitch":
+        return f"https://twitch.tv/{handle.lstrip('@')}"
+    if acc["platform"] == "kick":
+        return f"https://kick.com/{handle.lstrip('@')}"
+    if acc["platform"] == "youtube":
+        if handle.startswith("@"):
+            return f"https://www.youtube.com/{handle}"
+        if pid.startswith("UC"):
+            return f"https://www.youtube.com/channel/{pid}"
+        return f"https://www.youtube.com/@{handle}"
+    return ""
+
+
+def _json_list(text: Any) -> List[Any]:
+    try:
+        value = json.loads(text or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _facts(store: Store, now: float, tz_name: str) -> Dict[int, Dict[str, Any]]:
+    """The talent page facts of every person (top of this file), by person id. One set of queries for
+    the whole master list (Store.site_facts), so a push stays cheap with many talents."""
+    from zoneinfo import ZoneInfo
+    try:
+        tz = ZoneInfo(tz_name or "UTC")
+    except Exception:
+        tz = ZoneInfo("UTC")
+    raw = store.site_facts(now, AHEAD_DAYS * 86400, BEHIND_DAYS * 86400, now - GAMES_DAYS * 86400)
+    out: Dict[int, Dict[str, Any]] = {}
+
+    def one(pid: int) -> Dict[str, Any]:
+        return out.setdefault(int(pid), {"live": None, "streams": [], "past": [], "games": [], "signoffs": []})
+
+    started: Dict[int, List[float]] = {}
+    for r in raw["open"]:
+        f = one(r["person_id"])
+        started.setdefault(int(r["person_id"]), []).append(float(r["started_at"]))
+        if f["live"] is None:
+            f["live"] = {"title": (r.get("title") or "")[:TITLE_LEN], "url": r.get("url") or "",
+                         "game": (r.get("game") or "")[:GAME_LEN], "since": int(r["started_at"]),
+                         "platforms": _json_list(r.get("platforms"))}
+    for r in raw["past"]:
+        started.setdefault(int(r["person_id"]), []).append(float(r["started_at"]))
+        f = one(r["person_id"])
+        if len(f["past"]) < MAX_PAST:
+            f["past"].append({"at": int(r["started_at"]), "end": int(r["ended_at"] or 0),
+                              "title": (r.get("title") or "")[:TITLE_LEN], "game": (r.get("game") or "")[:GAME_LEN],
+                              "url": r.get("vod_url") or r.get("url") or ""})
+    # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
+    planned = [dict(r) for r in raw["planned"]]
+    today = datetime.fromtimestamp(now, tz).date()
+    for m in raw["manual"]:
+        for n in range(-1, AHEAD_DAYS):
+            d = today + timedelta(days=n)
+            if (d.weekday() + 1) % 7 != int(m["weekday"]):          # manual_schedule: 0 = Sunday
+                continue
+            at = datetime(d.year, d.month, d.day, int(m["minute"]) // 60, int(m["minute"]) % 60, tzinfo=tz).timestamp()
+            planned.append({"person_id": m["person_id"], "at": at, "title": m.get("title") or "", "game": "",
+                            "url": "", "platform": m.get("platform") or ""})
+    try:
+        confirmed = store.collabs_between(now - 6 * 3600, now + AHEAD_DAYS * 86400, "confirmed")
+    except Exception:            # an older database without collabs: no gold marks, nothing else lost
+        confirmed = []
+
+    def collab(pid: int, at: float) -> bool:
+        for c in confirmed:
+            if abs(float(c["at"]) - at) >= MATCH_WINDOW:
+                continue
+            if int(c["person_id"]) == pid or any(p.get("kind") == "person" and str(p.get("key")) == str(pid)
+                                                 for p in c.get("partners") or []):
+                return True
+        return False
+
+    for r in sorted(planned, key=lambda r: float(r["at"])):
+        pid, at = int(r["person_id"]), float(r["at"])
+        if at < now - 6 * 3600 or at >= now + AHEAD_DAYS * 86400:
+            continue
+        if any(abs(at - st) < MATCH_WINDOW for st in started.get(pid, [])):
+            continue                     # it happened (or is on now): the real stream shows instead
+        f = one(pid)
+        if any(abs(at - s["at"]) < 1800 for s in f["streams"]):
+            continue                     # the same stream on a second platform, or a weekly time twice
+        if len(f["streams"]) < MAX_STREAMS:
+            f["streams"].append({"at": int(at), "title": (r.get("title") or "")[:TITLE_LEN],
+                                 "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
+                                 "platform": r.get("platform") or "", "collab": collab(pid, at)})
+    for r in raw["games"]:
+        f = one(r["person_id"])
+        if len(f["games"]) < MAX_GAMES:
+            f["games"].append({"name": str(r["game"])[:GAME_LEN], "streams": int(r["streams"])})
+    for r in raw["signoffs"]:
+        one(r["person_id"])["signoffs"].append({"line": r["line"], "emoji": r.get("emoji") or ""})
+    return out
+
+
+def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None) -> Dict[str, Any]:
     """Everything the website shows, in its push format (top of this file). ``test_server``: the
-    TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none."""
+    TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none. ``tz``: the
+    bot's TZ setting (sent as "tz", and the zone the weekly /friend schedule times are in)."""
+    now = time.time() if now is None else now
+    facts = _facts(store, now, tz)
     gm = GroupMap(store)
     servers = [{"id": str(sid), "name": name, "test": bool(test_server) and sid == test_server}
                for sid, name in gm.server_names.items() if sid]
@@ -153,10 +278,15 @@ def build_snapshot(store: Store, test_server: int = 0) -> Dict[str, Any]:
             if sk and not f["hidden"] and sk not in keys:
                 keys.append(sk)
         promos = [_promo(r) for r in merch_by.get(int(p["id"]), [])]
+        f = facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [], "games": [], "signoffs": []}
+        channels = [{"platform": a["platform"], "handle": a.get("display") or a["handle"], "url": channel_url(a)}
+                    for a in p.get("accounts") or [] if channel_url(a)]
         talents.append({"id": str(p["id"]), "name": p["name"], "discord_id": p.get("discord_user") or "",
                         "groups": keys, "tagline": p.get("tagline") or "", "bio": p.get("bio") or "",
-                        "promos": promos})
-    return {"servers": servers, "groups": group_list, "talents": talents,
+                        "x_handle": p.get("x_handle") or "", "x_feed": bool(p.get("x_feed", 1)),
+                        "main_platform": p.get("main_platform") or "", "links": _json_list(p.get("links")),
+                        "channels": channels, **f, "promos": promos})
+    return {"servers": servers, "groups": group_list, "talents": talents, "tz": tz,
             "edits_through": int(store.get("site_edits_through") or 0)}
 
 
@@ -265,7 +395,62 @@ class EditApplier:
                 raise Refused("that name is already taken")
         tagline = _text(data["tagline"], TAGLINE_MAX) if "tagline" in data else None
         bio = _text(data["bio"], BIO_MAX, multiline=True) if "bio" in data else None
+        # the talent page fields: every one checked before anything is saved, so a bad one changes nothing
+        handle = links = lines = None
+        if "x_handle" in data:
+            handle = data["x_handle"]
+            if not isinstance(handle, str) or (handle and not X_HANDLE_RE.match(handle)):
+                raise Refused("that isn't an X handle")
+        if "x_feed" in data and not isinstance(data["x_feed"], bool):
+            raise Refused("not understood")
+        if "links" in data:
+            links = self._links(data["links"])
+        if "signoffs" in data:
+            lines = self._signoffs(data["signoffs"])
         self.store.set_profile(person["id"], tagline=tagline, bio=bio)
+        if handle is not None:
+            self.store.set_x(person["id"], handle)
+        if "x_feed" in data:
+            self.store.set_x_feed(person["id"], data["x_feed"])
+        if links is not None:
+            self.store.set_links(person["id"], links)
+        if lines is not None:
+            self.store.signoffs_replace(person["id"], lines)
+
+    @staticmethod
+    def _links(raw: Any) -> List[Dict[str, str]]:
+        """The talent's own links from the website: [{"label", "url"}], https only, or Refused."""
+        if not isinstance(raw, list) or len(raw) > MAX_LINKS:
+            raise Refused(f"at most {MAX_LINKS} links")
+        out = []
+        for item in raw:
+            if not isinstance(item, dict):
+                raise Refused("not understood")
+            url = item.get("url")
+            if (not isinstance(url, str) or not url.lower().startswith("https://") or len(url) > PROMO_URL_MAX
+                    or any(c in url for c in " \"'<>\\`")):
+                raise Refused("a link has to start with https://")
+            out.append({"label": _text(item.get("label") or "", LINK_LABEL_MAX) or "", "url": url})
+        return out
+
+    @staticmethod
+    def _signoffs(raw: Any) -> List[Dict[str, str]]:
+        """Sign-off lines from the website: [{"line", "emoji"}], the same limits as /me signoff add."""
+        from .signoff import MAX_EMOJI, MAX_LINES, clean     # signoff.py imports discord: only when needed
+        if not isinstance(raw, list) or len(raw) > MAX_LINES:
+            raise Refused(f"at most {MAX_LINES} sign-off lines")
+        out, seen = [], set()
+        for item in raw:
+            if not isinstance(item, dict) or not isinstance(item.get("line"), str):
+                raise Refused("not understood")
+            line = clean(_text(item["line"], 400) or "")
+            emoji = _text(item.get("emoji") or "", MAX_EMOJI) if isinstance(item.get("emoji") or "", str) else None
+            if not line or emoji is None:
+                raise Refused("a sign-off line can't be empty")
+            if line.lower() not in seen:
+                seen.add(line.lower())
+                out.append({"line": line, "emoji": emoji})
+        return out
 
     @staticmethod
     def _promo_fields(p: Any) -> Dict[str, Any]:
@@ -398,7 +583,8 @@ class SiteLink:
             through = max(int(self.store.get("site_edits_through") or 0), *(e["id"] for e in edits))
             self.store.put("site_edits_through", through)
             await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused})
-        snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0)
+        snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0,
+                              tz=getattr(self.settings, "timezone", ""))
         text = json.dumps(snap, sort_keys=True)
         pushed = 0
         if text != self._last_sent or time.time() - self._last_push > PUSH_AT_LEAST:

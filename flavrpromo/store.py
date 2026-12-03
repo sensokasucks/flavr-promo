@@ -396,6 +396,11 @@ ADDED_COLUMNS = (
     ("people", "tagline", "TEXT NOT NULL DEFAULT ''"),
     ("people", "bio", "TEXT NOT NULL DEFAULT ''"),
     ("merch", "hidden", "INTEGER NOT NULL DEFAULT 0"),
+    # the website's talent pages (2026-12-03, sitelink.py): the talent's own links as JSON
+    # [{"label", "url"}] (Ko-fi, Rumble, a shop ... any https site; edited on the website's My page),
+    # and x_feed 1 = show their latest X posts on their page (the talent can switch it off there)
+    ("people", "links", "TEXT NOT NULL DEFAULT '[]'"),
+    ("people", "x_feed", "INTEGER NOT NULL DEFAULT 1"),
 )
 
 
@@ -1314,6 +1319,58 @@ class Store:
             self._db.execute(f"UPDATE people SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                              (*fields.values(), person_id))
             self._db.commit()
+
+    def set_links(self, person_id: int, links: List[Dict[str, str]]) -> None:
+        """people.links: the talent's own links [{"label", "url"}] (website My page, sitelink.py checks them)."""
+        with self._lock:
+            self._db.execute("UPDATE people SET links=? WHERE id=?", (json.dumps(links), person_id))
+            self._db.commit()
+
+    def set_x_feed(self, person_id: int, on: bool) -> None:
+        """people.x_feed: show the X posts box on their website page (website My page)."""
+        with self._lock:
+            self._db.execute("UPDATE people SET x_feed=? WHERE id=?", (1 if on else 0, person_id))
+            self._db.commit()
+
+    def signoffs_replace(self, person_id: int, lines: List[Dict[str, str]]) -> None:
+        """The website's sign-off editor saves the whole list at once: [{"line", "emoji"}] in order.
+        A line that was there already keeps its row (and id), so signoff.pick's memory stays right."""
+        with self._lock:
+            old = {r["line"].lower(): r["id"] for r in self._db.execute(
+                "SELECT id, line FROM signoffs WHERE person_id=?", (person_id,))}
+            keep = []
+            for item in lines:
+                rid = old.pop(item["line"].lower(), None)
+                if rid:
+                    self._db.execute("UPDATE signoffs SET line=?, emoji=? WHERE id=?", (item["line"], item["emoji"], rid))
+                    keep.append(rid)
+                else:
+                    self._db.execute("INSERT INTO signoffs(person_id, line, emoji, added_at) VALUES(?,?,?,?)",
+                                     (person_id, item["line"], item["emoji"], time.time()))
+            for rid in old.values():
+                self._db.execute("DELETE FROM signoffs WHERE id=?", (rid,))
+            self._db.commit()
+
+    def site_facts(self, now: float, ahead: float, behind: float, games_since: float) -> Dict[str, Any]:
+        """Everything the website's talent and group pages show about streams, for the whole master
+        list at once (sitelink.build_snapshot): {"open": [session rows with no end], "planned": scheduled
+        rows starting in [now - 6 h, now + ahead), "manual": every hand-set weekly time, "past": streams
+        that ended and started after now - behind, newest first, "games": [{person_id, game, streams}]
+        counted from games played since ``games_since``, "signoffs": every sign-off row}. Unix seconds."""
+        with self._lock:
+            def q(sql: str, args: tuple = ()) -> List[Dict[str, Any]]:
+                return [dict(r) for r in self._db.execute(sql, args)]
+            return {
+                "open": q("SELECT * FROM sessions WHERE ended_at IS NULL ORDER BY started_at DESC"),
+                "planned": q("SELECT * FROM scheduled WHERE at >= ? AND at < ? ORDER BY at", (now - 6 * 3600, now + ahead)),
+                "manual": q("SELECT * FROM manual_schedule ORDER BY weekday, minute"),
+                "past": q("SELECT * FROM sessions WHERE ended_at IS NOT NULL AND started_at >= ? "
+                          "ORDER BY started_at DESC", (now - behind,)),
+                "games": q("SELECT person_id, game, COUNT(DISTINCT session_id) AS streams FROM segments "
+                           "WHERE started_at >= ? AND game != '' GROUP BY person_id, lower(game) "
+                           "ORDER BY streams DESC", (games_since,)),
+                "signoffs": q("SELECT * FROM signoffs ORDER BY id"),
+            }
 
     def rename_person(self, person_id: int, name: str) -> bool:
         """A new display name (from the website). False when another person already has it (names are
