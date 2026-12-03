@@ -1006,7 +1006,10 @@ class SiteLink:
                 and isinstance(w.get("key"), str) and KEY_RE.match(w["key"])]
         edits = [e for e in rows("edits") if isinstance(e.get("id"), int)]
         pics = [p for p in rows("pictures") if isinstance(p.get("name"), str) and PICTURE_NAME_RE.match(p["name"])]
-        return {"wiki": wiki, "edits": edits, "pictures": pics}
+        # front page articles (website feature "articles"): each save, and Sen's writer changes
+        arts = [a for a in rows("articles") if isinstance(a.get("id"), int) and isinstance(a.get("article"), int)]
+        writers = [w for w in rows("writers") if isinstance(w.get("id"), int)]
+        return {"wiki": wiki, "edits": edits, "pictures": pics, "articles": arts, "writers": writers}
 
     async def archive_round(self, now: Optional[float] = None) -> Dict[str, Any]:
         """One archive round: collect, zip, check, ack, as many
@@ -1032,12 +1035,14 @@ class SiteLink:
             path = self.archive.write(batch, files, self.settings.site_url, now=now, tz=self._tz(),
                                       forgotten=self.store.get("site_forgotten") or [])
             ack = {"wiki": [w["id"] for w in batch["wiki"]], "edits": [e["id"] for e in batch["edits"]],
-                   "pictures": [p["name"] for p in batch["pictures"] if p["name"] in files]}
+                   "pictures": [p["name"] for p in batch["pictures"] if p["name"] in files],
+                   "articles": [a["id"] for a in batch["articles"]], "writers": [w["id"] for w in batch["writers"]]}
             await self._call("POST", "/api/sync/archive/ack", ack)
-            n = len(ack["wiki"]) + len(ack["edits"]) + len(ack["pictures"])
+            n = sum(len(v) for v in ack.values())
             out.update(file=path.name, items=out["items"] + n)
-            log.info("Website archive: %s (%d wiki versions, %d changes, %d pictures)", path.name,
-                     len(ack["wiki"]), len(ack["edits"]), len(ack["pictures"]))
+            log.info("Website archive: %s (%d wiki versions, %d changes, %d pictures, %d article saves, "
+                     "%d writer changes)", path.name, len(ack["wiki"]), len(ack["edits"]), len(ack["pictures"]),
+                     len(ack["articles"]), len(ack["writers"]))
             more = got.get("more")
             got = None                  # its counts are from before the ack: ask again below
             if not more or not n:
