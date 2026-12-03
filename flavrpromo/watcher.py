@@ -158,7 +158,7 @@ class Watcher:
         new = self.store.replace_scheduled(person_id, platform, items, now=self.clock())
         if not new or not self.on_scheduled:
             return
-        person = next((p for p in self.store.people() if p["id"] == person_id), None)
+        person = next((p for p in self.store.everyone() if p["id"] == person_id), None)
         for item in new:
             if person and float(item["at"]) > self.clock():
                 try:
@@ -262,7 +262,7 @@ class Watcher:
         added = filled = 0
         done_key = f"yt_backfill.{int(start)}"      # YouTube look-ups already made for these days
         done = self.store.get(done_key, {}) or {}
-        for person in self.store.people():
+        for person in self.store.everyone():
             found: List[Dict[str, Any]] = []
             for a in person.get("accounts") or []:
                 c = self.checkers.get(a["platform"])
@@ -382,7 +382,7 @@ class Watcher:
     async def reconcile(self) -> None:
         async with self._lock:
             now = self.clock()
-            for person in self.store.people():
+            for person in self.store.everyone():
                 try:
                     await self._one(person, now)
                 except Exception:
@@ -462,7 +462,7 @@ class Watcher:
         or None when it can't say (no owner followed, or no checker has answered for them in the last
         10 minutes). FlaVR Bot asks it through /live.json (flavrpromo/server.py) so Stream Core going quiet after a
         stream isn't an alarm; flavrpromo/pings.py skips quiet hours while it is True."""
-        owners = [p for p in self.store.people() if p.get("is_owner") and p.get("accounts")]
+        owners = [p for p in self.store.everyone() if p.get("is_owner") and p.get("accounts")]
         if not owners:
             return None
         if any(self.live_on(p) for p in owners):
@@ -475,7 +475,7 @@ class Watcher:
     def status(self) -> Dict[str, Any]:
         return {"platforms": {p: {"ready": bool(getattr(c, "ready", True)), "last_check": self.last_check.get(p),
                                   "error": self.errors.get(p, "")} for p, c in self.checkers.items()},
-                "people": len(self.store.people())}
+                "people": len(self.store.everyone())}
 
     async def schedule(self, person: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Upcoming streams of one person: Twitch's schedule + YouTube's scheduled streams."""

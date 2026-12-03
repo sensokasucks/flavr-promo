@@ -7,6 +7,10 @@ Saved in the database (kv ``groups``): {key: {"name": shown name, "colour": "#rr
 custom groups only; the built-in three are in DEFAULTS and can't be removed (their colour and name
 can be changed). Removing a custom group moves its people to Friends.
 
+Per server (many servers, 2026-12-03): kv ``groups`` is each server's own (flavrpromo/store.py), so the
+functions here answer for the CURRENT server. Other servers start with OTHER_DEFAULTS ("main" under
+the server's name, and Friends) instead of FlaVR / Friends / Community.
+
 Who reads it: everything that used to know only "flavr" / "friends": flavrpromo/bot.py (commands,
 group autocomplete, go-live colours), calendar.py (board title), calendar_post.py (one post per
 group), render.py (the board's colours; only FlaVR gets the logo and its four colours), share.py,
@@ -27,6 +31,13 @@ DEFAULTS: Dict[str, Dict[str, str]] = {
     # too (/friend group), and are then followed like anyone else.
     "community": {"name": "Community", "colour": "#9b6bff"},   # violet: not one of the FlaVR logo's colours
 }
+# Every OTHER server the bot serves (many servers, 2026-12-03) starts with these two instead: "main"
+# is shown under that server's own name (``_defaults``), and neither gets the FlaVR logo or colours.
+# The community calendar (flavrpromo/promo.py) is home-only for now, so there is no "community" here.
+OTHER_DEFAULTS: Dict[str, Dict[str, str]] = {
+    "main": {"name": "Main", "colour": "#2ae0d4"},
+    "friends": {"name": "Friends", "colour": "#9b6bff"},
+}
 MAX_GROUPS = 20             # Discord autocomplete shows 25 choices; leave room
 _store: Any = None
 
@@ -34,6 +45,20 @@ _store: Any = None
 def init(store: Any) -> None:
     global _store
     _store = store
+
+
+def _defaults() -> Dict[str, Dict[str, str]]:
+    """The built-in groups of the CURRENT server (flavrpromo/store.py ``as_server``): DEFAULTS at home,
+    OTHER_DEFAULTS elsewhere with "main" named after the server."""
+    if _store is None or _store.is_home():
+        return DEFAULTS
+    row = _store.server_row(_store.current) or {}
+    return {**OTHER_DEFAULTS, "main": {**OTHER_DEFAULTS["main"], "name": (row.get("name") or "Main")[:40]}}
+
+
+def default_key() -> str:
+    """The group used when none is named: "flavr" at home, "main" in other servers."""
+    return next(iter(_defaults()))
 
 
 def _saved() -> Dict[str, Dict[str, str]]:
@@ -44,9 +69,10 @@ def all_groups() -> Dict[str, Dict[str, Any]]:
     """{key: {name, colour, builtin}} in order: FlaVR, Friends, then custom ones by name."""
     saved = _saved()
     out: Dict[str, Dict[str, Any]] = {}
-    for k, d in DEFAULTS.items():
+    defaults = _defaults()
+    for k, d in defaults.items():
         out[k] = {**d, **saved.get(k, {}), "builtin": True}
-    for k in sorted((k for k in saved if k not in DEFAULTS), key=lambda k: saved[k].get("name", k).lower()):
+    for k in sorted((k for k in saved if k not in defaults), key=lambda k: saved[k].get("name", k).lower()):
         out[k] = {"name": saved[k].get("name") or k, "colour": saved[k].get("colour") or "#2ae0d4", "builtin": False}
     return out
 
@@ -72,11 +98,11 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")[:30]
 
 
-def find(text: Optional[str], default: str = "flavr") -> Optional[str]:
-    """A group's key from what someone typed (its key or its name, any case); ``default`` when blank,
-    None when there's no such group."""
+def find(text: Optional[str], default: Optional[str] = None) -> Optional[str]:
+    """A group's key from what someone typed (its key or its name, any case); ``default`` when blank
+    (left out: the server's first group, ``default_key``), None when there's no such group."""
     if not (text or "").strip():
-        return default
+        return default_key() if default is None else default
     g = all_groups()
     t = text.strip().lower()
     for k, info in g.items():
@@ -119,7 +145,7 @@ def update(key: str, display: Optional[str] = None, col: Optional[str] = None) -
 def remove(key: str) -> bool:
     """Delete a custom group (False for FlaVR / Friends or an unknown one)."""
     saved = _saved()
-    if key in DEFAULTS or key not in saved:
+    if key in _defaults() or key not in saved:
         return False
     saved.pop(key)
     _store.put("groups", saved)
@@ -151,5 +177,5 @@ def heading(key: str, recap: bool, label: str = "") -> str:
     return f"This week in {n}" if key == "flavr" else f"This week with {n}"
 
 
-__all__ = ["DEFAULTS", "init", "all_groups", "keys", "name", "colour", "colour_int", "find", "add", "update",
+__all__ = ["DEFAULTS", "OTHER_DEFAULTS", "default_key", "init", "all_groups", "keys", "name", "colour", "colour_int", "find", "add", "update",
            "remove", "title", "heading", "parse_colour", "slug"]

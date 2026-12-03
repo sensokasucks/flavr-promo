@@ -66,10 +66,13 @@ def live_channels(store: Store, person: Dict[str, Any]) -> List[str]:
     live channel unless live_group is off, then the person's own channel unless live_own is off.
     The same channel twice counts once. Called by flavrpromo/bot.py post_start."""
     out: List[str] = []
-    group_ch = str(store.get(f"live_channel.{person.get('grp') or 'flavr'}") or "")
-    if group_ch and int(person.get("live_group", 1)):
+    group_ch = str(store.get(f"live_channel.{person.get('grp') or store.default_group()}") or "")
+    # talent channels are the home server's (people.talent_channel is one value per streamer), so
+    # another server following her only ever gets its own group channel
+    home = store.is_home()
+    if group_ch and (int(person.get("live_group", 1)) or not home):
         out.append(group_ch)
-    own = str(person.get("talent_channel") or "")
+    own = str(person.get("talent_channel") or "") if home else ""
     if own and int(person.get("live_own", 1)) and own not in out:
         out.append(own)
     return out

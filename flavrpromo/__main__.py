@@ -138,13 +138,24 @@ async def main() -> int:
             log.warning("BACKUP_PASSPHRASE is empty: backups are not locked and leave out the stack's settings "
                         "(tokens, keys). Set it to get a backup a new machine can be rebuilt from (docs/BACKUP.md).")
         shooter = Screenshotter(s.chromium_path)
-        poster = CalendarPoster(store, bot, ImageCache(Path(s.data_dir) / "cache" / "img", http), shooter,
+        images = ImageCache(Path(s.data_dir) / "cache" / "img", http)
+        poster = CalendarPoster(store, bot, images, shooter,
                                 tz=s.timezone, preview_hour=s.calendar_preview_hour,
                                 ping=lambda: pinger.switches().get("calendar", False), quiet=pinger.quiet_now,
                                 hold=lambda text: pinger.ping("calendar", text), backfill=watcher.backfill,
                                 share_on=lambda: pinger.switches().get("share", False),
                                 collab_on=lambda: pinger.switches().get("collab", False))
         bot.calendar = poster
+
+        def other_poster() -> CalendarPoster:
+            # The calendar of another server the bot serves (bot.adopt makes one per server and runs it
+            # "as" that server, flavrpromo/store.py as_server). Same pictures and time zone; none of
+            # the owner's DMs (calendar changes, share text, collab questions): those are home's.
+            other = CalendarPoster(store, bot, images, shooter, tz=s.timezone,
+                                   preview_hour=s.calendar_preview_hour, backfill=watcher.backfill)
+            other.web_url, other.http, other.game_info = poster.web_url, http, game_info
+            return other
+        bot.poster_factory = other_poster
         # go-live cards posted as the host (flavrpromo/host_webhooks.py): one channel webhook per host,
         # WebP faces drawn to PNG avatars with the same Chromium; kv hosts_webhook (settings page, Hosts)
         bot.host_hooks = host_webhooks.HostWebhooks(bot, store, shooter)
@@ -210,7 +221,7 @@ async def main() -> int:
             watcher.on_start = on_start
             watcher.on_change = bot.post_change
             watcher.on_end = on_end
-            watcher.on_scheduled = poster.on_scheduled
+            watcher.on_scheduled = bot.on_scheduled
 
             async def watch(platform: str) -> None:
                 await bot.ready_event.wait()        # posts need the Discord channels loaded
@@ -224,7 +235,7 @@ async def main() -> int:
                     log.info("%s watcher off: its keys aren't set (.env.example)", platform.title())
         else:
             # two containers: the same four calls, made from the events the Data container queued
-            dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, poster.on_scheduled)
+            dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, bot.on_scheduled)
             tasks.append(asyncio.create_task(after_ready(dispatcher.run), name="events"))
         try:
             await bot.start(s.discord_token)
