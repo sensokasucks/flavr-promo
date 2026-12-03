@@ -69,6 +69,10 @@ Bot → Backups (`http://<this PC>:3871/settings/backup`) does the everyday jobs
   `replaced-<date>/` in the data volume, never deleted (delete those folders yourself once you are
   sure). A file that fails its check changes nothing.
 
+With the two containers, the Discord one (which has the page and the backup folder) does the
+unpacking; the Data one notices, restarts too and waits until the unpack is done before it opens the
+database again.
+
 The restart relies on the stack's `restart: unless-stopped`. If the page says the bot hasn't come
 back, start the container in Portainer; the restore runs when it starts.
 
@@ -114,8 +118,11 @@ asks for the passphrase) and carry on from step 4 above:
 
 ```bash
 docker run --rm -it -v flavr-promo_flavr-promo-data:/data -v /mnt/flavr-backups:/backup \
-  flavr-promo:latest python -m flavrpromo.backup unpack /backup/flavr-promo-<date>.fpb
+  flavr-promo:latest python -m flavrpromo.backup unpack --force /backup/flavr-promo-<date>.fpb
 ```
+
+`--force` is needed because the first deploy already made a new, empty database; it is moved aside
+into `replaced-<date>/`, not deleted.
 
 `unpack` refuses a data folder that already has a database. `--force` moves what is there into
 `replaced-<date>/` first (nothing is deleted).

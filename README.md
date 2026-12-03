@@ -81,6 +81,10 @@ channels picked in Discord), so step 3 is already done. See "Moving over from Fl
 
 Port 3871 is for the home network only. Never forward it on your router.
 
+**Two containers.** The stack runs the image twice: `flavr-promo-data` checks the platforms,
+`flavr-promo` is the Discord bot and the pages, so either can be restarted without the other going
+down ([docs/PORTAINER.md](docs/PORTAINER.md), "Two containers").
+
 **Backups.** Every night the bot packs its data into one dated file, checks it and DMs you if that
 failed (Bot → Backups on the settings pages). Set `BACKUP_PASSPHRASE` and `BACKUP_FOLDER`;
 [docs/BACKUP.md](docs/BACKUP.md) also has the steps for moving to another machine.

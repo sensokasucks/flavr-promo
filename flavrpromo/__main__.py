@@ -7,6 +7,10 @@ go-live watcher with its platform checkers, the Discord client, the weekly calen
 its pages), the community calendar (flavrpromo/promo.py, streams members add from their posts) and
 the nightly backup (flavrpromo/backup.py), and runs them all on one event loop until the container stops.
 
+PROMO_ROLE (flavrpromo/link.py) splits that over two containers: "data" builds only the watcher half
+(``run_data``), "discord" everything else with a watcher that reads the Data container's answers;
+"all" (the default) is everything in one program.
+
 Split from FlaVR Bot on 2026-11-20: Stream Core, Wake-on-LAN, server care and the after-stream recap
 stay there; everything about other people's streams, the calendar and the reports lives here.
 """
@@ -22,7 +26,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, settings_page, tall_page
+from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, link, settings_page, tall_page
 from .backup import Backups, restore_pending
 from .bot import PromoBot
 from .calendar_post import CalendarPoster
@@ -47,35 +51,52 @@ DB_NAME = "flavr_promo.db"          # in DATA_DIR (/data in Docker, a named volu
 async def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     s = config.load()
+    role = s.role                       # PROMO_ROLE: "all" (one container), "data" or "discord" (flavrpromo/link.py)
+    does_data, does_discord = role in ("all", "data"), role in ("all", "discord")
     for p in config.problems(s):
         log.error("%s", p)
-    if not s.discord_token or not s.owner_id:
+    if does_discord and (not s.discord_token or not s.owner_id):
         return 2                # nothing works without these; the log says what to set
+    log.info("Starting as %s", {"all": "one container (watcher + Discord)", "data": "the DATA container (watcher, no Discord)",
+                                "discord": "the DISCORD container (bot + pages, no platform checks)"}[role])
     db_path = Path(s.data_dir) / DB_NAME
-    # A restore asked for on the Backups page (flavrpromo/backup_page.py): done here, before anything has
-    # the database open. The outcome is shown on that page; a failed one leaves the data as it was.
-    restored = restore_pending(s.data_dir, s.backup_dir, s.backup_passphrase)
-    if restored:
-        if restored.get("ok"):
-            log.info("Restored the backup %s (what was here before is in %s)", restored.get("file"), restored.get("aside"))
-        else:
-            log.error("The restore of %s failed, starting on the data that was here: %s", restored.get("file"), restored.get("error"))
-    try:
-        maybe_import(db_path, Path(s.import_dir))     # first start only: FlaVR Bot's calendar data
-    except Exception:
-        log.exception("Couldn't copy FlaVR Bot's data; starting with an empty calendar")
+    if does_discord:
+        # A restore asked for on the Backups page (flavrpromo/backup_page.py): done here, before anything
+        # has the database open. This half does it because it has the page, the backup folder and the
+        # passphrase. The outcome is shown on that page; a failed one leaves the data as it was.
+        restored = restore_pending(s.data_dir, s.backup_dir, s.backup_passphrase)
+        if restored:
+            if restored.get("ok"):
+                log.info("Restored the backup %s (what was here before is in %s)", restored.get("file"), restored.get("aside"))
+            else:
+                log.error("The restore of %s failed, starting on the data that was here: %s", restored.get("file"), restored.get("error"))
+    else:
+        # the Data container stays off the database while the Discord one swaps it (link.restore_watch
+        # is what made this container restart)
+        await link.wait_for_restore(s.data_dir)
+    if does_data:
+        try:
+            maybe_import(db_path, Path(s.import_dir))     # first start only: FlaVR Bot's calendar data
+        except Exception:
+            log.exception("Couldn't copy FlaVR Bot's data; starting with an empty calendar")
+    else:
+        # the Data container makes and updates the database; don't race it on a fresh start or an update
+        await link.wait_for_data(db_path)
     # GUILD_ID is the HOME server: everyone followed so far belongs to it (the master list, flavrpromo/store.py)
     store = Store(db_path, home_server=s.guild_id)
     if store.safety_copy:
         log.info("Changed the database to the master list (one streamer list, followed per server). "
                  "A copy from before the change is at %s", store.safety_copy)
     groups.init(store)                      # custom groups (/group add) live in this database
-    folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)
-    if folded:
-        log.info("Merged %d stream(s) that had been counted twice", folded)
-    server = Server(store)
+    if does_data:
+        folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)
+        if folded:
+            log.info("Merged %d stream(s) that had been counted twice", folded)
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as http:
+        # Platform clients. With two containers each has its own: only the Data side runs the timed
+        # checks; the Discord side uses them for what a person asks for on the spot (/schedule, the
+        # community calendar's links, game look-ups).
         checkers = {
             "twitch": Twitch(http, s.twitch_client_id, s.twitch_client_secret),
             "youtube": YouTube(http, s.youtube_api_key),
@@ -83,7 +104,19 @@ async def main() -> int:
         }
         # the YouTube deep check (/setup youtube-check; off unless the owner picked daily / 48h / weekly)
         checkers["youtube"].search_every = DEEP_CHECK.get(str(store.get("youtube_deep_check") or "off"), 0.0)
-        watcher = Watcher(store, checkers, {"twitch": s.twitch_every, "youtube": s.youtube_every, "kick": s.kick_every})
+        every = {"twitch": s.twitch_every, "youtube": s.youtube_every, "kick": s.kick_every}
+        # game genres / summary / store link from IGDB with the Twitch keys (flavrpromo/gameinfo.py). It
+        # keeps what it learned in the database, so with two containers each one's GameInfo shares it.
+        game_info = GameInfo(store, checkers["twitch"])
+        if role == "data":
+            return await run_data(s, store, checkers, every, game_info)
+
+        if role == "all":
+            watcher = Watcher(store, checkers, every)
+        else:
+            # the Discord container: the watcher's answers come from what the Data container wrote
+            watcher = link.RemoteWatcher(store, checkers, link.Jobs(store))
+        server = Server(store)
         server.owner_live = watcher.owner_live
         bot: PromoBot
 
@@ -139,10 +172,8 @@ async def main() -> int:
         server.extra_routes.append(lambda app: command_forms.add_routes(app, poster))
         server.extra_routes.append(lambda app: collab_page.add_routes(app, poster))   # /settings/collabs
         server.extra_routes.append(lambda app: backup_page.add_routes(app, backups))  # /settings/backup
-        # game genres / summary / store link from IGDB with the Twitch keys (flavrpromo/gameinfo.py)
-        bot.game_info = GameInfo(store, checkers["twitch"])
+        bot.game_info = game_info
         poster.game_info = bot.game_info             # the tall picture builder's game picker (tall_page.py, recipes.py)
-        watcher.guess_game = bot.game_info.guess     # YouTube titles → game (games.py detect_how "igdb")
         server.extra_routes.append(lambda app: host_picker.add_routes(app, poster))
 
         # go-live posts first, then a nudge so the calendar redraws within seconds
@@ -155,16 +186,7 @@ async def main() -> int:
             await bot.post_end(person, session)
             poster.poke()
 
-        watcher.on_start = on_start
-        watcher.on_change = bot.post_change
-        watcher.on_end = on_end
-        watcher.on_scheduled = poster.on_scheduled
-
         await server.start(s.listen_host, s.listen_port)
-
-        async def watch(platform: str) -> None:
-            await bot.ready_event.wait()        # posts need the Discord channels loaded
-            await watcher.run_platform(platform)
 
         async def after_ready(job):
             await bot.ready_event.wait()        # posts need the Discord channels loaded
@@ -180,14 +202,30 @@ async def main() -> int:
         tasks = [asyncio.create_task(pinger.run(), name="pings"),
                  asyncio.create_task(after_ready(fill_in), name="backfill"),
                  asyncio.create_task(after_ready(poster.run), name="calendar"),
-                 asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"),
                  asyncio.create_task(after_ready(bot.promo.run), name="community"),
                  asyncio.create_task(after_ready(backups.run), name="backups")]      # after ready: a failure DMs the owner
-        for platform, checker in checkers.items():
-            if checker.ready:
-                tasks.append(asyncio.create_task(watch(platform), name=f"watch-{platform}"))
-            else:
-                log.info("%s watcher off: its keys aren't set (.env.example)", platform.title())
+        if role == "all":
+            # one container: the watcher calls the bot directly
+            watcher.guess_game = game_info.guess     # YouTube titles → game (games.py detect_how "igdb")
+            watcher.on_start = on_start
+            watcher.on_change = bot.post_change
+            watcher.on_end = on_end
+            watcher.on_scheduled = poster.on_scheduled
+
+            async def watch(platform: str) -> None:
+                await bot.ready_event.wait()        # posts need the Discord channels loaded
+                await watcher.run_platform(platform)
+
+            tasks.append(asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"))
+            for platform, checker in checkers.items():
+                if checker.ready:
+                    tasks.append(asyncio.create_task(watch(platform), name=f"watch-{platform}"))
+                else:
+                    log.info("%s watcher off: its keys aren't set (.env.example)", platform.title())
+        else:
+            # two containers: the same four calls, made from the events the Data container queued
+            dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, poster.on_scheduled)
+            tasks.append(asyncio.create_task(after_ready(dispatcher.run), name="events"))
         try:
             await bot.start(s.discord_token)
         except discord.LoginFailure:
@@ -200,6 +238,47 @@ async def main() -> int:
             await shooter.close()
             await bot.close()
     return 0
+
+
+async def run_data(s, store: Store, checkers, every, game_info: GameInfo) -> int:
+    """The DATA container (PROMO_ROLE data): the go-live watcher and nothing of Discord. What the
+    one-container bot does by calling the bot directly goes into the database for the Discord container
+    to act on (flavrpromo/link.py). Runs until the container stops."""
+    watcher = Watcher(store, checkers, every)
+    events = link.EventWriter(store)
+    watcher.guess_game = game_info.guess     # YouTube titles → game (games.py detect_how "igdb")
+    watcher.on_start, watcher.on_change = events.on_start, events.on_change
+    watcher.on_end, watcher.on_scheduled = events.on_end, events.on_scheduled
+
+    async def backfill(start: float, end: float, everyone: bool = False) -> int:
+        # the Discord side's calendar asked for a week to be filled in (link.RemoteWatcher.backfill)
+        added = await watcher.backfill(float(start), float(end), bool(everyone))
+        link.snapshot(store, watcher)       # last_filled changed
+        return added
+
+    tasks = [asyncio.create_task(link.heartbeat(store), name="heartbeat"),
+             # ends when the Backups page asked for a restore: this container must let go of the database
+             asyncio.create_task(link.restore_watch(s.data_dir), name="restore"),
+             asyncio.create_task(link.JobWorker(store, {"backfill": backfill}).run(), name="jobs"),
+             asyncio.create_task(watcher.run_schedules(), name="schedules")]
+    for platform, checker in checkers.items():
+        if checker.ready:
+            tasks.append(asyncio.create_task(link.run_checks(store, watcher, platform), name=f"watch-{platform}"))
+        else:
+            log.info("%s watcher off: its keys aren't set (.env.example)", platform.title())
+    try:
+        # a task that stops (it shouldn't) ends the container, so Docker restarts it and the log shows why
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for t in done:
+            if t.get_name() == "restore" and not t.exception():
+                log.info("A backup is being restored: restarting to open the restored database")
+                return 0
+            if t.exception():
+                log.error("The %s task stopped: %r", t.get_name(), t.exception())
+        return 1
+    finally:
+        for t in tasks:
+            t.cancel()
 
 
 def web_address(port: int) -> str:

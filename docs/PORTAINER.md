@@ -12,8 +12,33 @@ FlaVR Promo is its own stack, next to FlaVR Bot's if you run both (split 2026-11
    At least `DISCORD_TOKEN` (FlaVR Promo's own Discord app, not FlaVR Bot's) and `OWNER_ID`, plus the
    platform keys you have.
 5. Optional: **GitOps updates** on (polling, e.g. every 5 minutes) so a merge into `main` redeploys by itself.
-6. **Deploy the stack.** Logs: Containers → flavr-promo → Logs. A healthy start ends with
-   `Calendar pages on 0.0.0.0:3871` and `Discord: logged in as FlaVR Promo#…`.
+6. **Deploy the stack.** It starts two containers (see "Two containers" below). Logs: Containers →
+   flavr-promo → Logs; a healthy start ends with `Calendar pages on 0.0.0.0:3871` and
+   `Discord: logged in as FlaVR Promo#…`. flavr-promo-data's log starts with
+   `Starting as the DATA container`.
+
+## Two containers
+
+The stack runs the same image twice, each doing half the work:
+
+| Container | What it does | Needs |
+|---|---|---|
+| `flavr-promo-data` | Asks Twitch, YouTube and Kick who is live, and keeps the streams, schedules and uploads up to date. Never talks to Discord. | The platform keys |
+| `flavr-promo` | The Discord bot, the calendar boards and reviews, the pages on port 3871, the nightly backup. | The Discord token (and the platform keys, for `/schedule`, community calendar links and game look-ups) |
+
+They talk through the database on the shared data volume. No ports are opened between them.
+
+* **Restarting one leaves the other running.** Restart `flavr-promo` (say, after changing a Discord
+  setting) and the watcher keeps its memory of who is live. Restart `flavr-promo-data` and the bot
+  stays online in Discord.
+* **flavr-promo starts after flavr-promo-data is healthy**, about half a minute after a deploy.
+* **If flavr-promo-data is stopped:** nobody shows as live, no go-live cards are posted, and
+  `/status` says so. Everything else keeps working.
+* **If flavr-promo was off for a while:** streams still live when it returns get their card; ones
+  that already ended are not announced late.
+* **Updating:** "Pull and redeploy" updates both, as before.
+* **Going back to one container:** the comment at the top of `docker-compose.yml` says which lines
+  to remove.
 
 ## Moving over from FlaVR Bot
 
