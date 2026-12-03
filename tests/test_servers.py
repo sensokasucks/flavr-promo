@@ -405,3 +405,72 @@ def test_guild_id_naming_a_served_other_server_changes_nothing():
         s.put("calendar_channel", 9)                         # a setting of its own is enough too
     assert s.follow_guild_id(OTHER) == "kept" and s.server == HOME
     assert [p["name"] for p in s.people()] == ["Mochi"]
+
+
+def test_move_home_keeps_the_list_and_forgets_the_old_servers_places():
+    """/server move + a changed GUILD_ID (Store.move_home, Sen 2026-12-03): a real move to a NEW Discord
+    server. The streamer list and settings come along; channel, post and role ids of the old server go."""
+    s = Store(":memory:", home_server=HOME)
+    pid = s.add_person("Mochi", "flavr")
+    s.set_talent(pid, talent_channel="777")
+    s.put("live_channel.flavr", "111")
+    s.put("calendar_channel.flavr", "222")
+    s.put("calendar_post.flavr", {"message": "333"})
+    s.put("promo.roles", [5])
+    s.put("quiet_hours", [1, 7])                             # not a place in the old server: stays
+    s.put(Store.MOVE_KEY, {"to": OTHER})
+    assert s.move_home(HOME) is False and s.move_home(0) is False
+    assert s.move_home(OTHER) is True and s.server == OTHER
+    assert [p["name"] for p in s.people()] == ["Mochi"] and s.people()[0]["talent_channel"] == ""
+    for gone in ("live_channel.flavr", "calendar_channel.flavr", "calendar_post.flavr", "promo.roles", Store.MOVE_KEY):
+        assert s.get(gone) is None, gone
+    assert s.get("quiet_hours") == [1, 7]
+    assert s.get(Store.LEFT_KEY) == HOME                     # flavrpromo/bot.py takes the commands away there
+    assert [x["id"] for x in s.servers()] == [OTHER]
+
+
+def test_move_home_never_lands_on_a_server_with_its_own_list():
+    s = Store(":memory:", home_server=HOME)
+    s.add_person("Mochi", "flavr")
+    s.put("live_channel.flavr", "111")
+    s.put("allowed_servers", [OTHER])
+    assert s.move_home(OTHER) is False and s.server == HOME and s.get("live_channel.flavr") == "111"
+
+
+async def test_server_move_command_and_waiting_server():
+    """/server move exists, and the server it names is one the bot may sit in before GUILD_ID changes."""
+    bot, store = make_bot()[:2]
+    server = next(c for c in bot.tree.get_commands() if c.name == "server")
+    assert sorted(c.name for c in server.commands) == ["allow", "list", "move", "remove"]
+    assert bot.moving_to() == 0
+    store.put(Store.MOVE_KEY, {"to": 424242})
+    assert bot.moving_to() == 424242
+
+    class Guild:                                            # a stand-in for the new server the owner added the bot to
+        id, name, owner_id, left = 424242, "New home", 1, False
+
+        async def leave(self):
+            self.left = True
+    g = Guild()
+    await bot.on_guild_join(g)
+    assert g.left is False                                  # not on the allow list, but it is where home is going
+    await bot.close()
+
+
+def test_start_up_settles_home_by_guild_id(tmp_path):
+    """flavrpromo/__main__.py settle_home: with a /server move note the old server's places are forgotten,
+    without one (a GUILD_ID that was wrong once) they are kept."""
+    from flavrpromo.__main__ import settle_home
+    for note, kept in ((True, None), (False, "111")):
+        s = Store(":memory:", home_server=HOME)
+        s.add_person("Mochi", "flavr")
+        s.put("live_channel.flavr", "111")
+        if note:
+            s.put(Store.MOVE_KEY, {"to": OTHER})
+        settle_home(s, config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "GUILD_ID": str(OTHER)}))
+        assert s.server == OTHER and [p["name"] for p in s.people()] == ["Mochi"]
+        assert s.get("live_channel.flavr") == kept
+    # the test stack is left to its own re-homing
+    s = Store(":memory:", home_server=HOME)
+    settle_home(s, config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "GUILD_ID": str(OTHER), "TEST_MODE": "1"}))
+    assert s.server == HOME

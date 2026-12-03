@@ -59,3 +59,27 @@ The bot now puts this right by itself at start-up: when `GUILD_ID` differs from 
 becomes `GUILD_ID` and the streamer list and settings move with it (the log says so). The one case it
 refuses is a `GUILD_ID` that names a server already set up as one of the bot's OTHER servers, because
 swapping would throw that server's own list away; the log then says what to do.
+
+## Moving home to a new Discord server (`/server move`)
+
+For when the group gets a NEW Discord server and the bot should treat that one as home.
+
+1. In the current home server: `/server move server:<the new server's id>`. Nothing changes yet; the bot
+   only notes where home is going. `/server move server:<the current home's id>` cancels.
+2. Add the bot to the new server (if it isn't there already). It stays and waits.
+3. In Portainer, set `GUILD_ID` to the new id on the stack and redeploy it.
+4. In the new server: `/setup live-channel`, `/setup calendar-channel`, and `/talent channel` for anyone
+   who had their own channel.
+
+What comes along: the streamer list, groups, hosts, share style, DM choices, quiet hours, schedules and
+history. What is forgotten: the old server's channels, the weekly boards and day posts the bot was
+editing there, talent channels, and the community calendar's roles (they are that server's own). Posts
+already in the old server stay as they are; the bot stops touching them and takes its slash commands
+away there. It does not leave the old server by itself: remove it there when you are ready.
+
+If the old server is already gone (deleted, or the bot was removed from it), step 1 can't be typed in
+Discord. Run it from the bot's own page instead: `http://<the bot's PC>:3871/settings/commands`, find
+"server move", fill in the new server's id and press Run. The rest of the steps are the same.
+
+Take a backup first (Backups page). Changing `GUILD_ID` WITHOUT `/server move` also makes the new id
+home, but keeps the old channels: that path is for putting a wrong `GUILD_ID` right, not for a move.

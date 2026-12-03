@@ -500,15 +500,55 @@ class Store:
         wanted = int(wanted or 0)
         if not wanted or wanted == self.server:
             return ""
-        with self._lock:
-            follows = self._db.execute("SELECT COUNT(*) AS n FROM follows WHERE server_id=?", (wanted,)).fetchone()["n"]
-            # the other server's own settings are the kv keys "srv.<id>.<key>" (``_key``)
-            own = self._db.execute("SELECT COUNT(*) AS n FROM kv WHERE key LIKE ?", (f"srv.{wanted}.%",)).fetchone()["n"]
-        # called at start-up, outside any ``as_server``, so this reads the bot-wide allow list (/server allow)
-        allowed = [int(x) for x in self.get("allowed_servers") or []]
-        if follows or own or wanted in allowed:
+        if self.is_other_server(wanted):
             return "kept"
         return "moved" if self.rehome(wanted) else ""
+
+    def is_other_server(self, server_id: int) -> bool:
+        """True when ``server_id`` is already set up as one of this bot's OTHER servers: it is on the allow
+        list (/server allow), or has follows or settings of its own. Home can never be moved onto such a
+        server (``follow_guild_id``, ``move_home``, /server move), because ``rehome`` would throw its own
+        list away. Call it outside any ``as_server`` (it reads the bot-wide allow list)."""
+        sid = int(server_id or 0)
+        with self._lock:
+            follows = self._db.execute("SELECT COUNT(*) AS n FROM follows WHERE server_id=?", (sid,)).fetchone()["n"]
+            # the other server's own settings are the kv keys "srv.<id>.<key>" (``_key``)
+            own = self._db.execute("SELECT COUNT(*) AS n FROM kv WHERE key LIKE ?", (f"srv.{sid}.%",)).fetchone()["n"]
+        allowed = [int(x) for x in self.get("allowed_servers") or []]
+        return bool(follows or own or sid in allowed)
+
+    # What of the home server's settings points at things INSIDE that Discord server (channel ids, the
+    # ids of posts the bot keeps editing, role ids) and so means nothing in another server. ``move_home``
+    # forgets these; everything else (the streamer list, groups, hosts, share style, DM choices, quiet
+    # hours, schedules) is kept. A new kv key that holds a channel, message or role id of the home
+    # server belongs in this list. Each entry is a key prefix.
+    HOME_PLACE_KEYS = ("calendar_channel.", "live_channel.", "calendar_post.", "day_posts.", "talent_post.",
+                       "talent_recap.", "preview_opened.", "preview_host.", "promo.roles")
+    MOVE_KEY = "home_server_move"       # kv {"to": server id, "asked_at": unix seconds}: /server move was run
+    LEFT_KEY = "home_server_left"       # kv: the old home's id, until the bot has taken its commands away there
+
+    def move_home(self, new_home: int) -> bool:
+        """Move the bot's home to a NEW Discord server (/server move, then GUILD_ID changed in the stack;
+        flavrpromo/__main__.py calls this at the next start, before the bot connects). Like ``rehome``
+        the streamer list and settings go along, but everything in HOME_PLACE_KEYS, every talent channel
+        and the go-live cards of streams still running are forgotten: they name channels and posts of the
+        old server, and the bot would otherwise keep posting there. The old posts themselves stay up.
+        Leaves the old home's id in kv LEFT_KEY for flavrpromo/bot.py (on_ready) and clears MOVE_KEY.
+        False (nothing changed) when ``new_home`` is empty, already home, or one of the other servers."""
+        new_home, old = int(new_home or 0), self.server
+        if not new_home or new_home == old or self.is_other_server(new_home) or not self.rehome(new_home):
+            return False
+        with self._lock:
+            for prefix in self.HOME_PLACE_KEYS:
+                self._db.execute("DELETE FROM kv WHERE key LIKE ?", (prefix + "%",))
+            self._db.execute("UPDATE people SET talent_channel=''")
+            # a stream that is live right now: its card in the old server is left as it is, and the
+            # next change posts a fresh card in the new server once /setup live-channel is done
+            self._db.execute("UPDATE sessions SET post_channel='', post_message='', extra_posts='[]' WHERE ended_at IS NULL")
+            self._db.execute("DELETE FROM kv WHERE key=?", (self.MOVE_KEY,))
+            self._db.commit()
+        self.put(self.LEFT_KEY, old)
+        return True
 
     def _adopt_unfollowed(self) -> int:
         """Anyone no server follows gets followed by the home server, with the group / hidden flag from
