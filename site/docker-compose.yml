@@ -1,0 +1,54 @@
+# VTuberHQ website stack, for the Akamai Nanode (Portainer environment "vtuberhq-front").
+# Portainer: Stacks -> Add stack -> Repository -> this repo, compose path site/docker-compose.yml,
+# settings from site/.env.example under "Environment variables". Full steps: docs/WEBSITE.md.
+#
+# Two containers:
+#   site         the website (vtuberhq/), port SITE_PORT on the stack's own network only
+#   cloudflared  Cloudflare Tunnel: dials OUT to Cloudflare and brings visitors in to "site".
+#                So the Nanode opens no web ports at all (its firewall can drop all inbound 80/443),
+#                there is no certificate to renew, and the Nanode's address stays hidden.
+# The TEST copy (test.vtuberhq.com) is a second stack from this same file: its own SITE_STACK_NAME
+# (container names), SITE_PORT, SITE_TEST_MODE=1 and its own tunnel's TUNNEL_TOKEN (docs/WEBSITE.md).
+
+services:
+  site:
+    build:
+      context: ..
+      dockerfile: site/Dockerfile
+    image: ${SITE_STACK_NAME:-vtuberhq-site}:latest
+    # always build here from this repo, never look on Docker Hub (as the bot's compose file)
+    pull_policy: build
+    container_name: ${SITE_STACK_NAME:-vtuberhq-site}
+    restart: unless-stopped
+    environment:
+      SITE_STACK_NAME: ${SITE_STACK_NAME:-vtuberhq-site}
+      SITE_PORT: ${SITE_PORT:-8080}
+      SITE_HOSTS: ${SITE_HOSTS:-}
+      SITE_BASE_URL: ${SITE_BASE_URL:-}
+      SITE_NAME: ${SITE_NAME:-}
+      SITE_TAGLINE: ${SITE_TAGLINE:-}
+      SITE_DISCORD_URL: ${SITE_DISCORD_URL:-}
+      SITE_CONTACT: ${SITE_CONTACT:-}
+      SITE_TEST_MODE: ${SITE_TEST_MODE:-}
+    # nothing to write in round 1: read-only filesystem, no extra powers, small memory cap
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    # no "ports:" on purpose: only cloudflared reaches it
+
+  cloudflared:
+    # pinned (2026-11); bump on the monthly rebuild
+    image: cloudflare/cloudflared:2026.11.0
+    container_name: ${SITE_STACK_NAME:-vtuberhq-site}-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      # the tunnel's token from Cloudflare (Zero Trust -> Networks -> Tunnels -> your tunnel)
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    depends_on:
+      - site
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m

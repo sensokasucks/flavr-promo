@@ -47,5 +47,10 @@ Rules
   it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
   The Backups page's Restore never touches the open database: it leaves `restore-pending.json`, stops
   the bot, and `restore_pending` unpacks at the top of `__main__.main()` before `Store` is opened.
+- VTuberHQ website (2026-12-03, `vtuberhq/`, `site/`, docs/WEBSITE.md): runs on the Nanode, its own image
+  and stack; it must never import `flavrpromo` or receive the Discord token, platform keys or the bot
+  database. Round 1 = landing page only (owner: nothing else goes live until tried on the test site,
+  `SITE_TEST_MODE`). Settings in `vtuberhq/config.py` and `site/.env.example` stay in step; every page
+  goes through `pages.layout()`, every response through `app.page_headers` (CSP, TEST noindex).
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

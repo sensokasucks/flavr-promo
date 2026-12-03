@@ -1,0 +1,3 @@
+# VTuberHQ website (vtuberhq/, runs on the Nanode). Only the web framework: no discord.py, no
+# Playwright, so the image stays small for the 1 GB Nanode. Pinned; bump on the monthly rebuild.
+aiohttp==3.11.18

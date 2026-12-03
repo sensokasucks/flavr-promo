@@ -24,3 +24,15 @@ jobs:
           "import asyncio; from flavrpromo.render import Screenshotter;
           png = asyncio.run(Screenshotter().png('<h1>FlaVR 日本語 ✓</h1>'));
           assert png[:4] == b'\x89PNG', 'no picture'; print('picture', len(png), 'bytes')"
+  # Builds the VTuberHQ website image (site/Dockerfile, runs on the Nanode) and checks it answers.
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f site/Dockerfile -t vtuberhq-site-ci .
+      - name: The landing page answers inside the image
+        run: |
+          docker run -d --name site -p 8080:8080 vtuberhq-site-ci
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8080/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/ | grep -q "Coming soon"
+          docker rm -f site

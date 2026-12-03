@@ -118,6 +118,12 @@ reviews, pings), `focus.py` (day posts), `share.py` (Discord / X text), `signoff
 picture needs `playwright install chromium` outside Docker (or `CHROMIUM_PATH`); without it posts
 go out as text only.
 
+## The VTuberHQ website
+
+The public website (vtuberhq.com) lives in `vtuberhq/` and runs on its own small server, not with the
+bot: a separate Portainer stack from `site/docker-compose.yml`. Right now it is a landing page only.
+Steps: [docs/WEBSITE.md](docs/WEBSITE.md).
+
 ## License
 
 GPL-3.0 (see [LICENSE](LICENSE)). discord.py is MIT, tzdata is Apache-2.0.
