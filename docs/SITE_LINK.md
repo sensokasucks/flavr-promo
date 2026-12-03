@@ -31,7 +31,9 @@ after the bot starts) the bot also collects every save made on the website since
 `DATA_DIR/site_archive`, named by date and time (`site-2026-12-03_1800.zip`). Nothing changed = no zip.
 It reads the zip back before telling the website it has it, so nothing is lost if the PC stops half way.
 A zip opens with any zip program: `index.json` lists who changed what and when, each wiki version is a
-plain `.txt` (plus a `.json` copy), pictures are in `pictures/`. If the website ever has fewer wiki
+plain `.txt` (plus a `.json` copy), pictures are in `pictures/`, every save of a front page article
+is in `articles/<article>/<save>.txt` (plus `.json`), and every writer change you or a writer made
+(adding, changing or removing a writer, a new byline or bio) is in `writers/`. If the website ever has fewer wiki
 versions than the zips (a new Nanode, a lost volume), the bot sends them back by itself, with their
 gallery pictures. Zips are kept for good for now (how long to keep them is still your call) and the
 nightly backup packs them like the rest of `DATA_DIR`. Code: `flavrpromo/archive.py`. The website's

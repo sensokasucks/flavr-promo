@@ -18,6 +18,11 @@ What is in a zip (opens with any zip program, without the bot or the website):
                                              sending it back)
   edits/<id>.json                 a dashboard change (op + data), like the bot already receives
   pictures/<name>.webp            an uploaded picture (the website's re-saved copy)
+  articles/<article>/<save>.txt   one save of a front page article (feature "articles", 2026-12-03) as
+                                  plain text: title, section, byline, status, what the save did, the text
+  articles/<article>/<save>.json  the same save exactly as the website gave it
+  writers/<id>.json               Sen adding, changing or removing a writer, or a writer changing their
+                                  byline and bio (``data`` = the writer after; {} = removed)
 
 Sending back (``SiteArchive.wiki_versions``): when the website has fewer archived wiki versions than the
 zips hold (a new Nanode, a lost volume), the link sends them all back (POST /api/sync/archive/return,
@@ -63,7 +68,18 @@ SNOWFLAKE_RE = re.compile(r"^[0-9]{15,21}$")      # a Discord id
 REMOVED = "(removed)"
 # who-made-it fields in the website's rows (edits, pictures, wiki versions; vtuberhq-site docs/SYNC.md
 # "The archive"): id field -> its name field ("" = none). Keep in step with what the website sends.
-WHO_FIELDS = {"by": "by_name", "hidden_by": "hidden_name", "by_id": "by_name", "discord_id": "", "used_by": ""}
+# "writer": the writer a writers/ row is about (their name isn't in it). An article's "byline" is the
+# pen name readers saw on the public page, so it stays, like the website keeps it.
+WHO_FIELDS = {"by": "by_name", "hidden_by": "hidden_name", "by_id": "by_name", "discord_id": "", "used_by": "",
+              "writer": ""}
+# the index.json lists that hold one line per item (``check`` counts them; zips made before articles
+# came, 2026-12-03, have only the first three)
+INDEX_LISTS = ("wiki", "edits", "pictures", "articles", "writers")
+
+
+def index_items(index: Dict[str, Any]) -> int:
+    """How many things an index.json lists (every INDEX_LISTS list it has)."""
+    return sum(len(index.get(k) or []) for k in INDEX_LISTS)
 
 
 def scrub(value: Any, ids: frozenset) -> Any:
@@ -120,6 +136,16 @@ def page_text(row: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def article_text(row: Dict[str, Any]) -> str:
+    """One article save as plain text for the zip (anyone can read it without the website)."""
+    when = _dt.datetime.fromtimestamp(float(row.get("at") or 0), _dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    lines = [f"Article {row.get('article')}: {row.get('title')}", f"Save: {row.get('id')} ({row.get('what')})",
+             f"Saved: {when} by {row.get('by_name')} (Discord id {row.get('by')})",
+             f"Byline: {row.get('byline')}", f"Section: {row.get('section')}",
+             f"Group: {row.get('group') or '(none)'}", f"Status: {row.get('status')}", "", str(row.get("body") or "")]
+    return "\n".join(lines) + "\n"
+
+
 class SiteArchive:
     """DATA_DIR/site_archive: the zips. One per bot (flavrpromo/__main__.py), used by SiteLink."""
 
@@ -148,7 +174,7 @@ class SiteArchive:
         while target.exists():
             target = self.folder / f"site-{stamp}-{n}.zip"
             n += 1
-        index = {"made": now, "website": site, "wiki": [], "edits": [], "pictures": []}
+        index = {"made": now, "website": site, "wiki": [], "edits": [], "pictures": [], "articles": [], "writers": []}
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for w in batch["wiki"]:
@@ -165,17 +191,27 @@ class SiteArchive:
                 if p["name"] in pictures:
                     z.writestr(f"pictures/{p['name']}", pictures[p["name"]], compress_type=zipfile.ZIP_STORED)
                     index["pictures"].append(dict(p, file=f"pictures/{p['name']}"))
+            for a in batch.get("articles", []):
+                base = f"articles/{a['article']}/{a['id']}"
+                z.writestr(base + ".txt", article_text(a))
+                z.writestr(base + ".json", json.dumps(a, ensure_ascii=False, indent=1))
+                index["articles"].append({k: a.get(k) for k in ("id", "article", "at", "by", "by_name", "byline",
+                                                                "title", "status", "what")} | {"file": base + ".txt"})
+            for w in batch.get("writers", []):
+                z.writestr(f"writers/{w['id']}.json", json.dumps(w, ensure_ascii=False, indent=1))
+                index["writers"].append({k: w.get(k) for k in ("id", "at", "by", "by_name", "writer")}
+                                        | {"file": f"writers/{w['id']}.json"})
             z.writestr("index.json", json.dumps(index, ensure_ascii=False, indent=1))
         part = target.with_suffix(".part")
         part.write_bytes(buf.getvalue())
-        self.check(part, len(index["wiki"]) + len(index["edits"]) + len(index["pictures"]))
+        self.check(part, index_items(index))
         part.replace(target)
         return target
 
     def forget(self, discord_id: str) -> Dict[str, int]:
         """Take one person out of every zip (see the top of this file): their Discord id and name in the
-        index, the changes, the wiki versions (both the .json and the readable .txt, made again from the
-        cleaned .json) and the picture list. Each changed zip is written to a side file, read back and
+        index, the changes, the wiki versions and article saves (both the .json and the readable .txt,
+        made again from the cleaned .json), the writer changes and the picture list. Each changed zip is written to a side file, read back and
         checked, then put in place of the old one; a zip that doesn't hold them is left as it is.
         Returns {"zips": zips changed, "files": files inside them changed}. Raises ValueError for
         something that isn't a Discord id. Called by SiteLink.tick (the website's "forget" list) and
@@ -207,6 +243,8 @@ class SiteArchive:
                     new[info.filename] = json.dumps(clean, ensure_ascii=False, indent=1).encode()
                     if info.filename.startswith("wiki/"):
                         new[info.filename[:-5] + ".txt"] = page_text(clean).encode()
+                    elif info.filename.startswith("articles/"):
+                        new[info.filename[:-5] + ".txt"] = article_text(clean).encode()
             changed = len(new)
             out = [(info, new.get(info.filename, data)) for info, data in entries]
             if not changed:
@@ -216,7 +254,7 @@ class SiteArchive:
             with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
                 for info, data in out:
                     z.writestr(info, data, compress_type=info.compress_type)
-            self.check(part, len(index["wiki"]) + len(index["edits"]) + len(index["pictures"]))
+            self.check(part, index_items(index))
             part.replace(path)
             zips += 1
             files += changed
@@ -232,7 +270,7 @@ class SiteArchive:
             if bad is not None:
                 raise ValueError(f"{path.name}: {bad} is damaged")
             index = json.loads(z.read("index.json"))
-            got = len(index["wiki"]) + len(index["edits"]) + len(index["pictures"])
+            got = index_items(index)
             if got != items:
                 raise ValueError(f"{path.name}: index lists {got} things, expected {items}")
 

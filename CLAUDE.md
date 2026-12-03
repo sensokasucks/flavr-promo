@@ -61,7 +61,9 @@ Rules
   `/community website` or the website's "community_public" edit, which only the talent themselves may
   make); the push never carries a poster's Discord name or id (`sitelink._community`).
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
-  website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive".
+  website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive"
+  (wiki, edits, pictures, and since the website's writer role: articles, writers; a new kind goes in
+  `archive.INDEX_LISTS`, `SiteLink._archive_rows` and the ack).
   A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new
   who-made-it field in the website's rows goes in `archive.WHO_FIELDS`.
 - Tests: `python -m pytest` (no network). CI runs them on every push.

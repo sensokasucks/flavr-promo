@@ -140,3 +140,31 @@ async def test_versions_go_back_to_a_website_that_lost_them(tmp_path):
     assert [w["doc"]["sections"]["lore"] for w in fresh.returned] == ["v1", "v2"] and out["returned"] == 2
     assert fresh.pictures_back == [(f"/api/sync/picture/{PIC}?kind=gallery", b"RIFF-gallery")]
     assert len(archive.files()) == 1                          # nothing new to archive from it
+
+
+def test_article_saves_and_writer_changes_go_into_the_zip_and_can_be_forgotten(tmp_path):
+    """Website feature "articles" (2026-12-03): every article save and Sen's writer changes are in the zip
+    (readable .txt + exact .json), the zip check counts them, and forget takes the writer's id and name
+    out while the public pen name stays."""
+    writer = "200000000000000007"
+    got = {"wiki": [], "edits": [], "pictures": [],
+           "articles": [{"id": 4, "article": 2, "at": 1764790000.0, "by": writer, "by_name": "PenDiscord",
+                         "byline": "Pen Name", "section": "news", "group": "flavr", "title": "FlaVR night",
+                         "body": "It was **great**.", "status": "published", "what": "published"},
+                        {"id": "x", "article": 2}],            # not an int id: left out
+           "writers": [{"id": 9, "at": 1764780000.0, "by": OWNER, "by_name": "Sen", "writer": writer,
+                        "data": {"byline": "Pen Name", "groups": ["flavr"], "mode": "check"}}]}
+    batch = SiteLink._archive_rows(got)
+    assert [a["id"] for a in batch["articles"]] == [4] and [w["id"] for w in batch["writers"]] == [9]
+    archive = SiteArchive(tmp_path)
+    path = archive.write(batch, {}, "https://example.test", now=1764790000.0)
+    with zipfile.ZipFile(path) as z:
+        text = z.read("articles/2/4.txt").decode()
+        index = json.loads(z.read("index.json"))
+        assert json.loads(z.read("writers/9.json"))["data"]["groups"] == ["flavr"]
+    assert "FlaVR night" in text and "Byline: Pen Name" in text and "It was **great**." in text
+    assert [a["file"] for a in index["articles"]] == ["articles/2/4.txt"] and len(index["writers"]) == 1
+    assert archive.forget(writer) == {"zips": 1, "files": 4}       # index, article .json + .txt, writer row
+    with zipfile.ZipFile(path) as z:
+        everything = b"".join(z.read(n) for n in z.namelist())
+    assert writer.encode() not in everything and b"PenDiscord" not in everything and b"Pen Name" in everything
