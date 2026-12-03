@@ -26,8 +26,8 @@ Where it shows (``mark`` sets Tile.drop / Tile.sponsor in flavrpromo/calendar.py
 Commands (``register_friend`` from flavrpromo/bot.py, ``register_me`` from flavrpromo/talent.py):
   /friend promo add name kind item ... | remove name number | list name     owner or Manage Server
   /me promo add kind item ... | remove number | list                         the linked person's own
-The group's web dashboard (talents signing in on the subdomain) comes with the multi-server sign-in
-work; it will edit these same rows.
+The website's dashboard (vtuberhq-site, flavrpromo/sitelink.py) edits these same rows: talents add and
+remove their own, server managers and the owner can hide one (merch.hidden).
 
 Dates are the bot's TZ (Settings.timezone): a drop "on Dec 5" is that whole local day.
 """
@@ -129,19 +129,23 @@ def on_sale(row: Dict[str, Any], day: str) -> bool:
         (not row.get("ends") or day <= row["ends"])
 
 
+# Entries hidden on the website (merch.hidden: a server manager or the owner took them down there,
+# flavrpromo/sitelink.py) stay in the numbered list but show nowhere: every "what runs when" helper
+# below skips them.
 def drops_on(rows: Iterable[Dict[str, Any]], day: str) -> List[Dict[str, Any]]:
     """Merch whose drop day is ``day``."""
-    return [r for r in rows if r.get("kind") == "merch" and r.get("starts") == day]
+    return [r for r in rows if r.get("kind") == "merch" and r.get("starts") == day and not r.get("hidden")]
 
 
 def last_day(rows: Iterable[Dict[str, Any]], day: str) -> List[Dict[str, Any]]:
     """Merch whose last day on sale is ``day`` (and that dropped before it: a one-day drop is a drop)."""
-    return [r for r in rows if r.get("kind") == "merch" and r.get("ends") == day and r.get("starts") != day]
+    return [r for r in rows if r.get("kind") == "merch" and r.get("ends") == day and r.get("starts") != day
+            and not r.get("hidden")]
 
 
 def sponsored_on(rows: Iterable[Dict[str, Any]], day: str) -> List[Dict[str, Any]]:
     """Sponsor entries that mark ``day``'s streams as sponsored."""
-    return [r for r in rows if r.get("kind") == "sponsor" and day in days_of(r)]
+    return [r for r in rows if r.get("kind") == "sponsor" and day in days_of(r) and not r.get("hidden")]
 
 
 def day_of(ts: float, tz: Any) -> str:
@@ -174,7 +178,7 @@ def drop_days(store: Store, person_ids: Iterable[int], first: date, days: int) -
     out: List[List[str]] = [[] for _ in range(days)]
     rows = [r for r in store.merch() if r["person_id"] in set(person_ids)]
     for r in rows:
-        if r["kind"] != "merch" or not r.get("starts"):
+        if r["kind"] != "merch" or not r.get("starts") or r.get("hidden"):
             continue
         i = (date.fromisoformat(r["starts"]) - first).days
         if 0 <= i < days and r["person_name"] not in out[i]:
@@ -267,7 +271,8 @@ def describe(r: Dict[str, Any]) -> str:
     extra = "".join(f" · {x}" for x in (f"code {r['code']}" if r.get("code") else "", "<" + r["link"] + ">"
                                         if r.get("link") else "") if x)
     line = f"\n   {esc(r['line'])}" if r.get("line") else ""
-    return f"{head}: {when}{extra}{line}"
+    hidden = " · **hidden** (taken down on the website)" if r.get("hidden") else ""
+    return f"{head}: {when}{extra}{hidden}{line}"
 
 
 def listing(rows: List[Dict[str, Any]], who: str, own: bool = False) -> str:

@@ -101,6 +101,14 @@ class Settings:
     test_channel: int = 0               # TEST_CHANNEL: the channel in the test server every post lands in
     test_checks: bool = False           # TEST_CHECKS: let the test stack run its own platform checks too
     live_url: str = ""                  # LIVE_URL: the live stack's pages, e.g. http://127.0.0.1:3871
+    # The website link (flavrpromo/sitelink.py, docs/SITE_LINK.md): the Discord half sends the website
+    # (vtuberhq-site) the servers, groups, talents and promos, and picks up the changes made there.
+    # Off unless SITE_URL and SITE_SYNC_KEY are both set. The connection always starts here.
+    site_url: str = ""                  # SITE_URL: e.g. https://test.vtuberhq.com (no slash at the end)
+    site_sync_key: str = ""             # SITE_SYNC_KEY: the same 32+ characters as on the website's stack. Secret
+    site_access_id: str = ""            # SITE_ACCESS_ID / SITE_ACCESS_SECRET: the Cloudflare Access service token,
+    site_access_secret: str = ""        # only for the TEST website (it sits behind Cloudflare Access). Secret
+    site_every: int = 60                # SITE_EVERY_SEC: seconds between looks for website changes (min 30)
     # One-time move of FlaVR Bot's calendar data (flavrpromo/import_old.py): the folder holding FlaVR
     # Bot's flavr_bot.db, mounted read-only. Used only while this bot has no database of its own yet.
     import_dir: str = "/import"
@@ -153,6 +161,11 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         test_channel=_int(env, "TEST_CHANNEL", 0),
         test_checks=_bool(env, "TEST_CHECKS", False),
         live_url=g("LIVE_URL").rstrip("/"),
+        site_url=g("SITE_URL").rstrip("/"),
+        site_sync_key=g("SITE_SYNC_KEY"),
+        site_access_id=g("SITE_ACCESS_ID"),
+        site_access_secret=g("SITE_ACCESS_SECRET"),
+        site_every=max(30, _int(env, "SITE_EVERY_SEC", 60)),
         import_dir=g("IMPORT_DIR", "/import"),
     )
 
@@ -171,6 +184,7 @@ ENV_NAMES = (
     "PROMO_WEEKLY_LIMIT", "PROMO_WAIT_HOURS",
     "BACKUP_PASSPHRASE", "BACKUP_HOUR", "BACKUP_KEEP",
     "LINK_KEY", "TEST_MODE", "TEST_CHANNEL", "TEST_CHECKS", "LIVE_URL",
+    "SITE_URL", "SITE_SYNC_KEY", "SITE_ACCESS_ID", "SITE_ACCESS_SECRET", "SITE_EVERY_SEC",
 )
 
 

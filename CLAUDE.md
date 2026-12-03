@@ -51,5 +51,9 @@ Rules
   it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
   The Backups page's Restore never touches the open database: it leaves `restore-pending.json`, stops
   the bot, and `restore_pending` unpacks at the top of `__main__.main()` before `Store` is opened.
+- Website link (2026-12-03, `flavrpromo/sitelink.py`, docs/SITE_LINK.md): runs in the Discord half, always
+  calls out (the website never calls home), signs every request with SITE_SYNC_KEY, and checks every
+  website change again (owner, the talent's own discord_user, or Manage Server asked of Discord) before
+  saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).
