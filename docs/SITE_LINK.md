@@ -1,8 +1,12 @@
 # The website link (bot → vtuberhq.com)
 
 The bot sends the website the servers, groups, talents and their promos, so the website's dashboard
-shows real data instead of the made-up demo. Changes people make on the website (a group's name, blurb
-or colour; a talent's name, tagline and bio; promos added, removed or hidden) come back here, are
+shows real data instead of the made-up demo. For the public talent and group pages (2026-12-03) each
+talent also carries their channels, X handle, own links, sign-off lines, most-streamed games, the stream
+on now, this week's planned streams (platform schedules and /friend schedule times, collabs marked)
+and last week's finished ones (with VOD links), plus the bot's TZ. Changes people make on the website
+(a group's name, blurb or colour; a talent's name, tagline, bio, X handle, X posts box on/off, own
+links and sign-off lines; promos added, removed or hidden) come back here, are
 checked again, and are saved into the bot's own database. Code: `flavrpromo/sitelink.py`. The website's
 side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
 step).
