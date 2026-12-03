@@ -226,9 +226,12 @@ async def main() -> int:
                  asyncio.create_task(after_ready(backups.run), name="backups")]      # after ready: a failure DMs the owner
         # the website link (flavrpromo/sitelink.py, docs/SITE_LINK.md): off while SITE_URL / SITE_SYNC_KEY are empty
         if sitelink.SiteLink.on(s):
-            # copies of the website's pictures live in DATA_DIR/site_pictures (packed by the nightly backup)
+            # copies of the website's pictures live in DATA_DIR/site_pictures, the 6-hourly change archive
+            # zips in DATA_DIR/site_archive (flavrpromo/archive.py); both packed by the nightly backup
+            from .archive import SiteArchive
             site = sitelink.SiteLink(s, store, sitelink.EditApplier(store, s.owner_id, bot.may_manage),
-                                     copies=sitelink.PictureCopies(Path(s.data_dir) / "site_pictures"))
+                                     copies=sitelink.PictureCopies(Path(s.data_dir) / "site_pictures"),
+                                     archive=SiteArchive(Path(s.data_dir) / "site_archive"))
             tasks.append(asyncio.create_task(after_ready(site.run), name="website"))
         elif s.site_url or s.site_sync_key:
             log.warning("Website link off: SITE_URL and SITE_SYNC_KEY both need a value (docs/SITE_LINK.md).")

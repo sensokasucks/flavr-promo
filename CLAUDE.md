@@ -57,5 +57,7 @@ Rules
   saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
   Website pictures: names only in people.picture / banner / schedule_pic; the files' copies in
   DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
+  Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
+  website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive".
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

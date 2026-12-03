@@ -16,7 +16,18 @@ the same as `/talent link`: only Manage Server or you, never an account already 
 **Pictures:** the website keeps the uploaded pictures; the bot keeps a copy of every one in use in
 `DATA_DIR/site_pictures` (so the nightly backup holds them), downloading new ones after each round.
 If the website ever loses some (a new Nanode, a lost volume), it says so and the bot sends them back.
-Copies nobody uses any more are deleted after a year. Code: `flavrpromo/sitelink.py`. The website's
+Copies nobody uses any more are deleted after a year. Code: `flavrpromo/sitelink.py`.
+
+**Archive of website changes:** at midnight, 6 AM, noon and 6 PM (the bot's `TZ`; the first one right
+after the bot starts) the bot also collects every save made on the website since the last time
+(dashboard changes, wiki page versions, uploaded pictures, with who and when) into one zip in
+`DATA_DIR/site_archive`, named by date and time (`site-2026-12-03_1800.zip`). Nothing changed = no zip.
+It reads the zip back before telling the website it has it, so nothing is lost if the PC stops half way.
+A zip opens with any zip program: `index.json` lists who changed what and when, each wiki version is a
+plain `.txt` (plus a `.json` copy), pictures are in `pictures/`. If the website ever has fewer wiki
+versions than the zips (a new Nanode, a lost volume), the bot sends them back by itself, with their
+gallery pictures. Zips are kept for good for now (how long to keep them is still your call) and the
+nightly backup packs them like the rest of `DATA_DIR`. Code: `flavrpromo/archive.py`. The website's
 side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
 step).
 
@@ -109,6 +120,7 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 | `HTTP 401 missing or stale X-VHQ-Time` | The PC's clock is more than 5 minutes off | Switch on automatic time on the PC |
 | `HTTP 403` or `the answer wasn't JSON (a sign-in page?)` | Cloudflare Access didn't accept the service token | Part 2 steps 5 and 6; check the ID and secret in part 4 |
 | `HTTP 404` | Sync is off on the website (`SITE_SYNC_KEY` missing or shorter than 32) | Part 3 |
+| `Website archive round failed` | Writing or checking the zip failed (disk full?), or the website didn't answer | Tried again the next minute; nothing is cleared on the website until a zip checks out |
 | A change shows **refused** on the website | The bot checked and said no; the reason is shown | Usually expected (see part 5 step 5) |
 
 ## Going live later (only on your word)

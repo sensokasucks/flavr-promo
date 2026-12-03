@@ -71,11 +71,19 @@ after each push it downloads the ones it lacks (GET /api/sync/picture/<name>), a
 website says it lost ("missing_pictures" in the push answer; POST /api/sync/picture/<name>?kind=), so a
 new Nanode fills itself again. A copy no talent uses any more is deleted after COPY_KEEP_DAYS.
 
+Archive (plan doc "Archive of site changes", flavrpromo/archive.py): at midnight, 6 AM, noon and 6 PM
+(the bot's TZ) a round also collects every save the website marked "to archive" (GET /api/sync/archive),
+writes them into one zip in DATA_DIR/site_archive, reads it back, and only then tells the website
+(POST /api/sync/archive/ack). If the website holds fewer archived wiki versions than the zips, it sends
+them back (POST /api/sync/archive/return) with their gallery pictures.
+
 kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
   site_edits_through  int, newest website edit id handled
   site_promo_ids      {"s-…": merch id}: promos made on the website, so an update, Remove or Hide of one
                       that arrives before the next push still finds its row
   site_status         {"pushed": unix s, "pulled": unix s, "error": "", "talents": n}: for /status
+  site_archive        {"next": unix s of the next round, "last": unix s, "file": newest zip name,
+                       "items": n in it, "returned": n sent back last time, "error": ""}
 """
 
 from __future__ import annotations
@@ -123,6 +131,8 @@ PICTURE_FIELDS = {"picture": "picture", "banner": "banner", "schedule": "schedul
 COPIES_PER_ROUND = 10        # pictures downloaded / sent back per round at most (the rest next round)
 COPY_KEEP_DAYS = 365         # an unused picture copy is kept this long (plan doc archive: "pictures 1 yr")
 MAX_PICTURE = 8 * 1024 * 1024    # bytes: the website's upload limit (pictures.MAX_UPLOAD)
+ARCHIVE_BATCHES = 20         # archive answers per round at most (the website sends 200 of each kind per answer)
+RETURN_BATCH = 100           # wiki versions per send-back request (the website's sync.RETURN_BATCH)
 
 
 def signature(key: str, stamp: str, method: str, path_qs: str, body: bytes) -> str:
@@ -670,11 +680,13 @@ class SiteLink:
     forever; ``tick`` is one round (tests call it with a fake ``http``)."""
 
     def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
-                 copies: Optional[PictureCopies] = None):
+                 copies: Optional[PictureCopies] = None, archive: Any = None):
         self.settings, self.store, self.applier = settings, store, applier
         self.http = http                    # aiohttp.ClientSession, made in ``run`` when None
         # the picture copies (DATA_DIR/site_pictures, made by flavrpromo/__main__.py); None = no copies
         self.copies = copies
+        # the change archive (flavrpromo/archive.SiteArchive, DATA_DIR/site_archive); None = no archive
+        self.archive = archive
         self._last_sent = ""                # the last snapshot sent (JSON text), to skip unchanged pushes
         self._last_push = 0.0
 
@@ -747,6 +759,8 @@ class SiteLink:
                 missing = [n for n in answer["missing_pictures"] if isinstance(n, str) and PICTURE_NAME_RE.match(n)]
         if self.copies is not None:
             await self._copy_pictures(snap, missing)
+        if self.archive is not None:
+            await self._archive_if_due()
         status = dict(self.store.get("site_status") or {})
         status.update({"pulled": time.time(), "error": "", "talents": len(snap["talents"])})
         if pushed:
@@ -784,6 +798,124 @@ class SiteLink:
             except Exception as err:
                 log.warning("Couldn't copy picture %s from the website: %s", name, err)
         self.copies.tidy(set(in_use))
+
+    # ── the archive (flavrpromo/archive.py) ──
+    def _tz(self):
+        from zoneinfo import ZoneInfo
+        try:
+            return ZoneInfo(getattr(self.settings, "timezone", "") or "UTC")
+        except Exception:
+            return ZoneInfo("UTC")
+
+    async def _archive_if_due(self, now: Optional[float] = None) -> None:
+        """Run an archive round when kv site_archive "next" has passed (the very first time: now), then
+        set the next ARCHIVE_HOURS slot. A failed round is noted and tried again at the next tick, never
+        stops the website link."""
+        from .archive import next_slot
+        now = time.time() if now is None else now
+        state = dict(self.store.get("site_archive") or {})
+        if state.get("next") and now < float(state["next"]):
+            return
+        try:
+            state.update(await self.archive_round(now))
+            state.update(next=next_slot(now, self._tz()), error="")
+        except Exception as err:
+            state["error"] = str(err)[:300]
+            log.warning("Website archive round failed (tried again next minute): %s", err)
+        self.store.put("site_archive", state)
+
+    @staticmethod
+    def _archive_rows(got: Any) -> Dict[str, List[Dict[str, Any]]]:
+        """The website's archive answer, keeping only rows whose ids and names are safe to use in
+        file names inside the zip (anything else is left for a person to look at on the website)."""
+        from .archive import KEY_RE
+        got = got if isinstance(got, dict) else {}
+
+        def rows(key: str) -> List[Dict[str, Any]]:
+            v = got.get(key)
+            return [r for r in v if isinstance(r, dict)] if isinstance(v, list) else []
+        wiki = [w for w in rows("wiki") if isinstance(w.get("id"), int) and w.get("kind") in ("talent", "group")
+                and isinstance(w.get("key"), str) and KEY_RE.match(w["key"])]
+        edits = [e for e in rows("edits") if isinstance(e.get("id"), int)]
+        pics = [p for p in rows("pictures") if isinstance(p.get("name"), str) and PICTURE_NAME_RE.match(p["name"])]
+        return {"wiki": wiki, "edits": edits, "pictures": pics}
+
+    async def archive_round(self, now: Optional[float] = None) -> Dict[str, Any]:
+        """One archive round: collect, zip, check, ack, as many
+        batches as the website has (at most ARCHIVE_BATCHES), then send back wiki versions the website
+        lost. Returns what goes into kv site_archive."""
+        now = time.time() if now is None else now
+        out: Dict[str, Any] = {"last": now, "items": 0, "returned": 0}
+        got: Any = None
+        for _ in range(ARCHIVE_BATCHES):
+            got = await self._call("GET", "/api/sync/archive")
+            batch = self._archive_rows(got)
+            if not any(batch.values()):
+                break
+            files: Dict[str, bytes] = {}
+            for p in batch["pictures"]:
+                name = p["name"]
+                try:
+                    data = await self._call("GET", f"/api/sync/picture/{name}", want_bytes=True)
+                    if isinstance(data, (bytes, bytearray)) and 0 < len(data) <= MAX_PICTURE:
+                        files[name] = bytes(data)
+                except Exception as err:
+                    log.warning("Archive: couldn't fetch picture %s (tried again next round): %s", name, err)
+            path = self.archive.write(batch, files, self.settings.site_url, now=now, tz=self._tz())
+            ack = {"wiki": [w["id"] for w in batch["wiki"]], "edits": [e["id"] for e in batch["edits"]],
+                   "pictures": [p["name"] for p in batch["pictures"] if p["name"] in files]}
+            await self._call("POST", "/api/sync/archive/ack", ack)
+            n = len(ack["wiki"]) + len(ack["edits"]) + len(ack["pictures"])
+            out.update(file=path.name, items=out["items"] + n)
+            log.info("Website archive: %s (%d wiki versions, %d changes, %d pictures)", path.name,
+                     len(ack["wiki"]), len(ack["edits"]), len(ack["pictures"]))
+            more = got.get("more")
+            got = None                  # its counts are from before the ack: ask again below
+            if not more or not n:
+                break
+        if got is None:
+            got = await self._call("GET", "/api/sync/archive")
+        if isinstance(got, dict):
+            out["returned"] = await self._send_back(got)
+        return out
+
+    async def _send_back(self, got: Dict[str, Any]) -> int:
+        """When the website holds fewer ARCHIVED wiki versions than the zips (wiki_total minus the ones
+        still waiting, against SiteArchive.wiki_count), send every archived version back in batches; the
+        website keeps only the ones it lacks. Then the gallery pictures it says it is missing. Returns
+        how many versions it added."""
+        total, waiting = got.get("wiki_total"), (got.get("waiting") or {}).get("wiki_revs", 0)
+        if not isinstance(total, int) or not isinstance(waiting, int):
+            return 0
+        held = self.archive.wiki_count()
+        if total - waiting >= held:
+            return 0
+        log.warning("Website archive: the website has %d archived wiki versions, the zips hold %d. Sending them back.",
+                    total - waiting, held)
+        added, missing, chunk = 0, set(), []
+
+        async def send(rows: List[Dict[str, Any]]) -> None:
+            nonlocal added
+            answer = await self._call("POST", "/api/sync/archive/return", {"wiki": rows})
+            if isinstance(answer, dict):
+                added += int(answer.get("added") or 0)
+                missing.update(n for n in answer.get("missing_pictures") or [] if isinstance(n, str))
+        for row in self.archive.wiki_versions():
+            chunk.append(row)
+            if len(chunk) >= RETURN_BATCH:
+                await send(chunk)
+                chunk = []
+        if chunk:
+            await send(chunk)
+        for name in sorted(missing):
+            data = self.archive.picture(name)
+            if data:
+                try:
+                    await self._call("POST", f"/api/sync/picture/{name}?kind=gallery", raw=data)
+                except Exception as err:
+                    log.warning("Archive: couldn't send picture %s back: %s", name, err)
+        log.info("Website archive: the website took back %d wiki version(s)", added)
+        return added
 
     async def run(self) -> None:
         """Forever: a round every SITE_EVERY_SEC seconds. A failed round is logged (once per kind of
