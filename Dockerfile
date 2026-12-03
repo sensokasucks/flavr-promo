@@ -22,9 +22,10 @@ COPY flavrpromo ./flavrpromo
 # the bot's database lives here (a named volume in docker-compose.yml, so redeploys keep it);
 # /import is where FlaVR Bot's old data folder can be mounted read-only for the first start
 # (flavrpromo/import_old.py)
-VOLUME ["/data"]
+VOLUME ["/data", "/backup"]
 # not root inside the container (uid 1000, the same as FlaVR Bot's image, so its files are readable)
-RUN useradd --system --uid 1000 flavr && mkdir -p /data /import && chown flavr /data
+# /backup: the nightly backups (a volume or a host folder, docker-compose.yml BACKUP_FOLDER)
+RUN useradd --system --uid 1000 flavr && mkdir -p /data /import /backup && chown flavr /data /backup
 USER flavr
 
 # the calendar pages, OBS source, .ics feed and /live.json (home network only; never forward it on

@@ -22,5 +22,14 @@ Rules
   past-stream look-ups only for people the free checks saw active; FlaVR board uses the logo and
   its colours, Friends board plain teal; main platform default YouTube. Plan docs (Claude Docs):
   "Weekly FlaVR calendar plan", "FlaVR Bot presenter plan" (sign-off lines, game history, hosts).
+- Master list (2026-12-03, plan doc "FlaVR Promo on 5 Discord servers"): people / accounts / sessions /
+  scheduled / uploads hold each streamer ONCE; `follows` says which Discord server follows whom, in
+  which group, hidden or not. Read `grp` / `hidden` only from the rows `Store` returns (never from the
+  old people columns, which are kept filled for the home server so a roll-back still works). New
+  reading code takes a `server` argument (None = the home server, GUILD_ID).
+- Backups (`flavrpromo/backup.py`, docs/BACKUP.md): a new file or folder in DATA_DIR is packed unless
+  it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
+  The Backups page's Restore never touches the open database: it leaves `restore-pending.json`, stops
+  the bot, and `restore_pending` unpacks at the top of `__main__.main()` before `Store` is opened.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

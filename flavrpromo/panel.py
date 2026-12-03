@@ -7,7 +7,8 @@ left with a few groups, and a row of tabs across the top of the page for the pag
   Hosts      Pictures (settings_page.py, pose pools), Host lines (settings_page.py),
              Character cards (card_page.py)
   Calendar   Collabs (collab_page.py: confirm possible collabs, mark one by hand)
-  Bot        Settings (settings_page.py: KoboldCpp, hosts on/off), Commands (command_forms.py)
+  Bot        Settings (settings_page.py: KoboldCpp, hosts on/off), Commands (command_forms.py),
+             Backups (backup_page.py: the nightly pack-up, "Pack up now")
 
 ``frame`` draws one page in it. Who calls it: settings_page.py (re-exports ``frame``), card_page.py,
 article_editor.py, command_forms.py and host_picker.py. A new page = one line in NAV (the label is
@@ -48,7 +49,8 @@ NAV: Tuple[Tuple[str, Tuple[Tuple[str, str], ...]], ...] = (
     ("🎭 Hosts", (("/settings/pictures", "🖼️ Pictures"), ("/settings/lines", "💬 Host lines"),
                  ("/settings/cards", "🧾 Character cards"))),
     ("🗓️ Calendar", (("/settings/collabs", "🤝 Collabs"),)),          # collab_page.py
-    ("⚙️ Bot", (("/settings", "⚙️ Settings"), ("/settings/commands", "⌨️ Commands"))),
+    ("⚙️ Bot", (("/settings", "⚙️ Settings"), ("/settings/commands", "⌨️ Commands"),
+               ("/settings/backup", "💾 Backups"))),                 # backup_page.py
 )
 PAGES = tuple(p for _, pages in NAV for p in pages)         # flat list (older callers)
 

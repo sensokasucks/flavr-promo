@@ -85,6 +85,11 @@ class Settings:
     kobold_key: str = ""                # only when KoboldCpp was started with --password
     # Storage
     data_dir: str = "/data"
+    # Backups (flavrpromo/backup.py): a dated pack-up of DATA_DIR every night, checked after it is made
+    backup_dir: str = "/backup"         # where the files go: a volume, or a folder on another PC (docs/BACKUP.md)
+    backup_passphrase: str = ""         # locks the files and lets them hold these settings; "" = plain, no settings inside
+    backup_hour: int = 4                # hour of the night (TZ, 0-23) the backup runs
+    backup_keep: int = 14               # how many backups stay in BACKUP_DIR (older ones are removed)
     # One-time move of FlaVR Bot's calendar data (flavrpromo/import_old.py): the folder holding FlaVR
     # Bot's flavr_bot.db, mounted read-only. Used only while this bot has no database of its own yet.
     import_dir: str = "/import"
@@ -126,8 +131,27 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         kobold_url=g("KOBOLD_URL").rstrip("/"),
         kobold_key=g("KOBOLD_KEY"),
         data_dir=g("DATA_DIR", "/data"),
+        backup_dir=g("BACKUP_DIR", "/backup"),
+        backup_passphrase=str(env.get("BACKUP_PASSPHRASE", "") or ""),     # not stripped: spaces can be part of it
+        backup_hour=_int(env, "BACKUP_HOUR", 4) % 24,
+        backup_keep=max(1, _int(env, "BACKUP_KEEP", 14)),
         import_dir=g("IMPORT_DIR", "/import"),
     )
+
+
+# Every setting the stack takes, in .env.example's order. flavrpromo/backup.py writes the ones that are
+# set into a LOCKED backup (settings.env), so a new machine's stack can be filled in from it. Keep in
+# step with ``load`` above, .env.example and docker-compose.yml. BACKUP_FOLDER and IMPORT_DIR are
+# docker-compose.yml's own (which host folders get mounted); the container never sees them, so they
+# can't be listed here: docs/BACKUP.md tells the owner to note them.
+ENV_NAMES = (
+    "DISCORD_TOKEN", "OWNER_ID", "GUILD_ID", "LISTEN_HOST", "LISTEN_PORT", "WEB_ADDRESS",
+    "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "YOUTUBE_API_KEY", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
+    "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC", "TZ", "QUIET_HOURS",
+    "KOBOLD_URL", "KOBOLD_KEY", "CALENDAR_PREVIEW_HOUR", "CHROMIUM_PATH",
+    "PROMO_WEEKLY_LIMIT", "PROMO_WAIT_HOURS",
+    "BACKUP_PASSPHRASE", "BACKUP_HOUR", "BACKUP_KEEP",
+)
 
 
 def problems(s: Settings) -> list[str]:

@@ -48,6 +48,23 @@ Tables
             start and end at different times (owner 2026-12-01). collabs.py ``refresh_link`` writes
             every member's partners from the other members + the tags.
 
+  servers   the Discord servers this bot serves (the master list plan, 2026-12-03): one row per server,
+            id = the Discord server id. The HOME server is the one in GUILD_ID (0 while GUILD_ID is
+            empty); everything that existed before this table belongs to it.
+  follows   which server follows which person, in which group, and whether that server hides them
+            from its calendar. people / accounts / sessions / scheduled / uploads are the MASTER LIST:
+            one row per streamer however many servers follow them, so the watcher checks each channel
+            once. follows is what makes a streamer show up in one server and not in another.
+            One group per person per server for now (the unique index follows_one).
+
+The master list and the old columns: people.grp and people.hidden are where the group and the hidden
+flag lived before follows. They are still written for the HOME server (never read), so the database
+keeps working if the stack is rolled back to an older version. Read ``grp`` / ``hidden`` only from the
+rows this class returns; it fills them in from follows for the server asked about.
+
+Before follows is first filled, the whole database is copied to DATA_DIR/backups/
+before-master-list-<date>.db (``Store.__init__``).
+
 Stream Core's chat copy, chat moments and alerts (for /said and the after-stream recap) stayed in
 FlaVR Bot's own database when the bots were split (2026-11-20); flavrpromo/import_old.py leaves them
 out of the first copy.
@@ -55,6 +72,9 @@ out of the first copy.
 people.hidden (set with /friend hide) keeps someone off the calendar and recap; the go-live
 watcher still follows them. people.talent_channel / discord_user / live_group / live_own are the
 talent channel settings (flavrpromo/talent.py; see ADDED_COLUMNS).
+
+Most reading methods take ``server`` (a Discord server id): None = the home server, which is every
+caller today; the many-servers Discord work passes the server a command came from.
 
 All calls are synchronous and quick; async code runs them with ``asyncio.to_thread`` where it
 matters (the watcher), or directly for single-row reads (commands).
@@ -213,6 +233,28 @@ CREATE TABLE IF NOT EXISTS collab_links (
 );
 """
 
+# The master list (2026-12-03): made after SCHEMA, and after the safety copy of an older database
+# (Store.__init__). server ids are Discord server ids (whole numbers below 2^63, so INTEGER holds them).
+MASTER_SCHEMA = """
+CREATE TABLE IF NOT EXISTS servers (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  owner_id TEXT NOT NULL DEFAULT '',
+  added_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS follows (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  server_id INTEGER NOT NULL,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  grp TEXT NOT NULL DEFAULT 'flavr',
+  hidden INTEGER NOT NULL DEFAULT 0,
+  added_by TEXT NOT NULL DEFAULT '',
+  added_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS follows_one ON follows(server_id, person_id);
+CREATE INDEX IF NOT EXISTS follows_person ON follows(person_id);
+"""
+
 # Columns added after round 1. A database made by round 1 gets them on start (Store.__init__);
 # a new database gets them the same way, so SCHEMA above stays the round-1 shape.
 #   sessions.links      JSON {platform: url} of every platform the stream was on
@@ -251,6 +293,16 @@ ADDED_COLUMNS = (
 )
 
 
+# Joined after "JOIN people p": only the people one server follows, with THAT server's group and
+# hidden flag as f.grp / f.hidden. Its "?" (the server id) comes first in the query's arguments.
+_FOLLOWED = "JOIN follows f ON f.person_id=p.id AND f.server_id=? "
+# A collab row with the person's name and their group in the HOME server ("" when home doesn't follow
+# them). Collab decisions are still one set for the whole bot; per-server decisions are part of the
+# many-servers work. Its "?" (the home server id) comes first in the arguments.
+_COLLAB = ("SELECT c.*, p.name, COALESCE(f.grp, '') AS grp FROM collabs c JOIN people p ON p.id=c.person_id "
+           "LEFT JOIN follows f ON f.person_id=p.id AND f.server_id=? ")
+
+
 def _jsonable(fields: Dict[str, Any]) -> Dict[str, Any]:
     """Lists / dicts (sessions.platforms, sessions.links) are stored as JSON text."""
     return {k: json.dumps(v) if isinstance(v, (list, dict)) else v for k, v in fields.items()}
@@ -259,7 +311,9 @@ def _jsonable(fields: Dict[str, Any]) -> Dict[str, Any]:
 class Store:
     """One per bot (``flavrpromo/__main__.py``). Thread-safe: one connection behind a lock."""
 
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, home_server: int = 0):
+        """``home_server``: the Discord server id in GUILD_ID (flavrpromo/__main__.py), 0 when it isn't
+        set. It is the server every call means when it doesn't name one (``self.server``)."""
         self.path = Path(path)
         if str(path) != ":memory:":
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -267,12 +321,137 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
+        # where the safety copy went, when this start changed an older database to the master list
+        # (None otherwise); flavrpromo/__main__.py logs it
+        self.safety_copy: Optional[Path] = self._copy_before_master_list()
         self._db.executescript(SCHEMA)
         for table, col, decl in ADDED_COLUMNS:
             have = {r["name"] for r in self._db.execute(f"PRAGMA table_info({table})")}
             if col not in have:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+        self._db.executescript(MASTER_SCHEMA)
         self._db.commit()
+        self.server = self._settle_home(int(home_server or 0))
+        self._adopt_unfollowed()
+
+    # ── the master list: servers + follows ─────────────────────────────
+    def _copy_before_master_list(self) -> Optional[Path]:
+        """A whole copy of a database from before the master list (it has people but no follows table),
+        made before anything is changed: DATA_DIR/backups/before-master-list-<date>.db. Returns where it
+        went; None for a new database, one already changed, or the in-memory one the tests use."""
+        if str(self.path) == ":memory:":
+            return None
+        tables = {r["name"] for r in self._db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "people" not in tables or "follows" in tables:
+            return None
+        folder = self.path.parent / "backups"
+        folder.mkdir(parents=True, exist_ok=True)
+        out = folder / f"before-master-list-{time.strftime('%Y-%m-%d-%H%M%S')}.db"
+        dst = sqlite3.connect(str(out))
+        try:
+            self._db.backup(dst)            # SQLite's own copy: safe while the file is open
+        finally:
+            dst.close()
+        return out
+
+    def _settle_home(self, wanted: int) -> int:
+        """Which server is home, remembered in kv "home_server". The first start with GUILD_ID set
+        after running without it moves everything that was filed under server 0 to the real id. A
+        GUILD_ID that later CHANGES is not followed (the data stays with the first one; moving a
+        group to another server is a command of the many-servers work, not a settings edit)."""
+        row = self._db.execute("SELECT value FROM kv WHERE key='home_server'").fetchone()
+        try:
+            saved = int(json.loads(row["value"])) if row else None
+        except (ValueError, TypeError):
+            saved = None
+        home = saved if saved else wanted           # a saved real id wins; saved 0 / nothing takes GUILD_ID
+        if saved == 0 and wanted:
+            self._db.execute("UPDATE OR IGNORE follows SET server_id=? WHERE server_id=0", (wanted,))
+            self._db.execute("DELETE FROM follows WHERE server_id=0")       # rows that were already there under the real id
+            self._db.execute("DELETE FROM servers WHERE id=0")
+        if saved != home:
+            self._db.execute("INSERT INTO kv(key, value) VALUES('home_server', ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(home),))
+        self._db.execute("INSERT OR IGNORE INTO servers(id, name, added_at) VALUES(?, '', ?)", (home, time.time()))
+        self._db.commit()
+        return home
+
+    def _adopt_unfollowed(self) -> int:
+        """Anyone no server follows gets followed by the home server, with the group / hidden flag from
+        the old people columns. That is the one-time move of an older database (everyone, on the first
+        start), and it also picks up people added while the stack was rolled back to an older version.
+        Returns how many were adopted."""
+        cur = self._db.execute(
+            "INSERT INTO follows(server_id, person_id, grp, hidden, added_by, added_at) "
+            "SELECT ?, id, grp, hidden, added_by, added_at FROM people "
+            "WHERE id NOT IN (SELECT person_id FROM follows)", (self.server,))
+        self._db.commit()
+        return cur.rowcount
+
+    def _srv(self, server: Optional[int]) -> int:
+        """The server a call is about: the one given, else home."""
+        return self.server if server is None else int(server)
+
+    def server_add(self, server_id: int, name: str = "", owner_id: str = "") -> None:
+        """Remember a server the bot serves (or update its name / owner). Nothing calls this yet
+        except the tests: the many-servers Discord work does, when the bot joins an allowed server."""
+        with self._lock:
+            self._db.execute("INSERT INTO servers(id, name, owner_id, added_at) VALUES(?,?,?,?) "
+                             "ON CONFLICT(id) DO UPDATE SET name=excluded.name, owner_id=excluded.owner_id",
+                             (int(server_id), name, str(owner_id), time.time()))
+            self._db.commit()
+
+    def servers(self) -> List[Dict[str, Any]]:
+        """Every server, home first, each with ``home`` (bool) and ``follows`` (how many people it follows)."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(
+                "SELECT s.*, (SELECT COUNT(*) FROM follows f WHERE f.server_id=s.id) AS follows FROM servers s "
+                "ORDER BY s.id != ?, s.added_at", (self.server,))]
+        for r in rows:
+            r["home"] = r["id"] == self.server
+        return rows
+
+    def follow(self, person_id: int, group: str = "flavr", server: Optional[int] = None, added_by: str = "") -> bool:
+        """Make ``server`` follow someone on the master list, in ``group`` (already followed: the group
+        is changed). True when the follow is new."""
+        srv = self._srv(server)
+        with self._lock:
+            new = self._db.execute("SELECT 1 FROM follows WHERE server_id=? AND person_id=?", (srv, person_id)).fetchone() is None
+            self._follow(srv, person_id, group or "flavr", added_by)
+            self._db.commit()
+        return new
+
+    def _follow(self, srv: int, person_id: int, group: str, added_by: str = "") -> None:
+        """follow() without the lock / commit, for callers that hold them. Keeps the old people.grp
+        column in step for the home server (see the note at the top about rolling back)."""
+        self._db.execute("INSERT INTO follows(server_id, person_id, grp, added_by, added_at) VALUES(?,?,?,?,?) "
+                         "ON CONFLICT(server_id, person_id) DO UPDATE SET grp=excluded.grp",
+                         (srv, person_id, group, added_by, time.time()))
+        if srv == self.server:
+            self._db.execute("UPDATE people SET grp=? WHERE id=?", (group, person_id))
+
+    def unfollow(self, person_id: int, server: Optional[int] = None) -> str:
+        """``server`` stops following someone. When no server follows them any more they leave the master
+        list (with their channels, streams and schedule), so the watcher stops checking them.
+        → "removed" (gone from the master list) | "unfollowed" (others still follow) | "" (wasn't followed)."""
+        srv = self._srv(server)
+        with self._lock:
+            n = self._db.execute("DELETE FROM follows WHERE server_id=? AND person_id=?", (srv, person_id)).rowcount
+            if not n:
+                return ""
+            left = self._db.execute("SELECT COUNT(*) FROM follows WHERE person_id=?", (person_id,)).fetchone()[0]
+            if not left:
+                self._db.execute("DELETE FROM people WHERE id=?", (person_id,))
+            self._db.commit()
+        return "unfollowed" if left else "removed"
+
+    def followers(self, person_id: int) -> List[Dict[str, Any]]:
+        """Which servers follow this person: [{server_id, grp, hidden}], home first. The many-servers
+        Discord work posts one go-live card per row."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT server_id, grp, hidden FROM follows WHERE person_id=? ORDER BY server_id != ?, id",
+                (person_id, self.server))]
 
     # ── kv ─────────────────────────────────────────────────────────────
     def get(self, key: str, default: Any = None) -> Any:
@@ -298,20 +477,26 @@ class Store:
             self._db.commit()
 
     # ── people + accounts ──────────────────────────────────────────────
-    def add_person(self, name: str, group: str = "flavr", is_owner: bool = False, added_by: str = "") -> int:
-        """Add (or find) a person by name; returns their id. Group / owner flag are updated."""
+    def add_person(self, name: str, group: str = "flavr", is_owner: bool = False, added_by: str = "",
+                   server: Optional[int] = None) -> int:
+        """Add (or find) a person by name on the master list and make ``server`` follow them in
+        ``group``; returns their id. The owner flag is updated. Someone another server already follows
+        is found, not added twice."""
         group = group or "flavr"            # any group key (flavrpromo/groups.py checks it in the commands)
+        srv = self._srv(server)
         with self._lock:
             row = self._db.execute("SELECT id FROM people WHERE lower(name)=lower(?)", (name,)).fetchone()
             if row:
-                self._db.execute("UPDATE people SET grp=?, is_owner=MAX(is_owner, ?) WHERE id=?",
-                                 (group, int(is_owner), row["id"]))
-                self._db.commit()
-                return int(row["id"])
-            cur = self._db.execute("INSERT INTO people(name, grp, is_owner, added_by, added_at) VALUES(?,?,?,?,?)",
-                                   (name, group, int(is_owner), added_by, time.time()))
+                pid = int(row["id"])
+                self._db.execute("UPDATE people SET is_owner=MAX(is_owner, ?) WHERE id=?", (int(is_owner), pid))
+            else:
+                # people.grp here is only the old column (see the note at the top); follows is what counts
+                cur = self._db.execute("INSERT INTO people(name, grp, is_owner, added_by, added_at) VALUES(?,?,?,?,?)",
+                                       (name, group, int(is_owner), added_by, time.time()))
+                pid = int(cur.lastrowid)
+            self._follow(srv, pid, group, added_by)
             self._db.commit()
-            return int(cur.lastrowid)
+            return pid
 
     def add_account(self, person_id: int, platform: str, handle: str) -> bool:
         """Link a channel to a person. False when that channel already belongs to someone."""
@@ -372,22 +557,31 @@ class Store:
             self._db.execute("UPDATE people SET x_handle=? WHERE id=?", (handle.strip().lstrip("@"), person_id))
             self._db.commit()
 
-    def set_hidden(self, person_id: int, hidden: bool) -> None:
-        """/friend hide: off the calendar and recap (still watched for go-live posts)."""
+    def set_hidden(self, person_id: int, hidden: bool, server: Optional[int] = None) -> None:
+        """/friend hide: off ``server``'s calendar and recap (still watched for go-live posts)."""
+        srv = self._srv(server)
         with self._lock:
-            self._db.execute("UPDATE people SET hidden=? WHERE id=?", (int(hidden), person_id))
+            self._db.execute("UPDATE follows SET hidden=? WHERE server_id=? AND person_id=?", (int(hidden), srv, person_id))
+            if srv == self.server:          # the old column, kept in step for a roll-back
+                self._db.execute("UPDATE people SET hidden=? WHERE id=?", (int(hidden), person_id))
             self._db.commit()
 
-    def set_group(self, person_id: int, group: str) -> None:
-        """/friend group: move one person to another group key (flavrpromo/groups.py)."""
+    def set_group(self, person_id: int, group: str, server: Optional[int] = None) -> None:
+        """/friend group: move one person to another group key (flavrpromo/groups.py) in ``server``."""
+        srv = self._srv(server)
         with self._lock:
-            self._db.execute("UPDATE people SET grp=? WHERE id=?", (group, person_id))
+            self._db.execute("UPDATE follows SET grp=? WHERE server_id=? AND person_id=?", (group, srv, person_id))
+            if srv == self.server:
+                self._db.execute("UPDATE people SET grp=? WHERE id=?", (group, person_id))
             self._db.commit()
 
-    def move_group(self, old: str, new: str) -> int:
-        """/group remove: everyone in ``old`` moves to ``new``; returns how many moved."""
+    def move_group(self, old: str, new: str, server: Optional[int] = None) -> int:
+        """/group remove: everyone ``server`` has in ``old`` moves to ``new``; returns how many moved."""
+        srv = self._srv(server)
         with self._lock:
-            cur = self._db.execute("UPDATE people SET grp=? WHERE grp=?", (new, old))
+            cur = self._db.execute("UPDATE follows SET grp=? WHERE server_id=? AND grp=?", (new, srv, old))
+            if srv == self.server:
+                self._db.execute("UPDATE people SET grp=? WHERE grp=?", (new, old))
             self._db.commit()
             return cur.rowcount
 
@@ -408,37 +602,46 @@ class Store:
             self._db.execute("UPDATE people SET main_platform=? WHERE id=?", (platform, person_id))
             self._db.commit()
 
-    def remove_person(self, name: str) -> bool:
+    def remove_person(self, name: str, server: Optional[int] = None) -> bool:
+        """/friend remove: ``server`` stops following them (``unfollow``: they leave the master list
+        when it was the last server following). False when that server didn't follow anyone by that name."""
         with self._lock:
-            cur = self._db.execute("DELETE FROM people WHERE lower(name)=lower(?)", (name,))
-            self._db.commit()
-            return cur.rowcount > 0
+            row = self._db.execute("SELECT id FROM people WHERE lower(name)=lower(?)", (name,)).fetchone()
+        return bool(row and self.unfollow(int(row["id"]), server))
 
-    def people(self, group: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Everyone (or one group), each with an ``accounts`` list, sorted by name."""
+    def people(self, group: Optional[str] = None, server: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Everyone ``server`` follows (or one of its groups), each with an ``accounts`` list, sorted by
+        name. ``grp`` and ``hidden`` in each row are that server's."""
+        srv = self._srv(server)
         with self._lock:
-            q = "SELECT * FROM people" + (" WHERE grp=?" if group else "") + " ORDER BY lower(name)"
-            rows = [dict(r) for r in self._db.execute(q, (group,) if group else ())]
+            q = ("SELECT p.*, f.grp AS f_grp, f.hidden AS f_hidden FROM people p "
+                 "JOIN follows f ON f.person_id=p.id AND f.server_id=?" + (" WHERE f.grp=?" if group else "") +
+                 " ORDER BY lower(p.name)")
+            rows = [dict(r) for r in self._db.execute(q, (srv, group) if group else (srv,))]
             accs = [dict(r) for r in self._db.execute("SELECT * FROM accounts ORDER BY platform")]
         by: Dict[int, List[Dict[str, Any]]] = {}
         for a in accs:
             by.setdefault(a["person_id"], []).append(a)
         for r in rows:
+            r["grp"], r["hidden"] = r.pop("f_grp"), r.pop("f_hidden")      # the server's, not the old columns
             r["accounts"] = by.get(r["id"], [])
         return rows
 
-    def person(self, name: str) -> Optional[Dict[str, Any]]:
-        for p in self.people():
+    def person(self, name: str, server: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        for p in self.people(server=server):
             if p["name"].lower() == name.lower():
                 return p
         return None
 
     def accounts(self, platform: str) -> List[Dict[str, Any]]:
-        """Every account on one platform with its person's name / group (watcher input)."""
+        """Every account on one platform with its person's name / group (watcher input). This is the
+        MASTER LIST: every followed person's channel exactly once, whichever servers follow them.
+        ``grp`` is the home server's group for them ("" when only other servers follow them)."""
         with self._lock:
             return [dict(r) for r in self._db.execute(
-                "SELECT a.*, p.name, p.grp, p.is_owner FROM accounts a JOIN people p ON p.id=a.person_id "
-                "WHERE a.platform=?", (platform,))]
+                "SELECT a.*, p.name, COALESCE(f.grp, '') AS grp, p.is_owner FROM accounts a "
+                "JOIN people p ON p.id=a.person_id LEFT JOIN follows f ON f.person_id=p.id AND f.server_id=? "
+                "WHERE a.platform=?", (self.server, platform))]
 
     # ── sessions ───────────────────────────────────────────────────────
     def open_session(self, person_id: int) -> Optional[Dict[str, Any]]:
@@ -470,14 +673,16 @@ class Store:
                              (*fields.values(), sid))
             self._db.commit()
 
-    def sessions_between(self, start: float, end: float, group: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Streams that STARTED in [start, end) (unix s), with name / group / hidden; the calendar's
-        past and live tiles. A stream past midnight stays on the day it started."""
+    def sessions_between(self, start: float, end: float, group: Optional[str] = None,
+                         server: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Streams of the people ``server`` follows that STARTED in [start, end) (unix s), with name /
+        group / hidden; the calendar's past and live tiles. A stream past midnight stays on the day it started."""
         with self._lock:
-            q = ("SELECT s.*, p.name, p.grp, p.hidden, p.main_platform FROM sessions s JOIN people p ON p.id=s.person_id "
-                 "WHERE s.started_at >= ? AND s.started_at < ?" + (" AND p.grp=?" if group else "") +
+            q = ("SELECT s.*, p.name, f.grp, f.hidden, p.main_platform FROM sessions s JOIN people p ON p.id=s.person_id "
+                 + _FOLLOWED + "WHERE s.started_at >= ? AND s.started_at < ?" + (" AND f.grp=?" if group else "") +
                  " ORDER BY s.started_at")
-            return [dict(r) for r in self._db.execute(q, (start, end, group) if group else (start, end))]
+            args = (self._srv(server), start, end)
+            return [dict(r) for r in self._db.execute(q, args + ((group,) if group else ()))]
 
     def merge_overlaps(self) -> int:
         """Fold together sessions of one person that overlap in time (a stream counted twice:
@@ -500,12 +705,12 @@ class Store:
             self._db.commit()
         return folded
 
-    def live_now(self) -> List[Dict[str, Any]]:
-        """Open sessions with the person's name / group, newest first (/live)."""
+    def live_now(self, server: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Open sessions of the people ``server`` follows, with the person's name / group, newest first (/live)."""
         with self._lock:
             return [dict(r) for r in self._db.execute(
-                "SELECT s.*, p.name, p.grp FROM sessions s JOIN people p ON p.id=s.person_id "
-                "WHERE s.ended_at IS NULL ORDER BY s.started_at DESC")]
+                "SELECT s.*, p.name, f.grp FROM sessions s JOIN people p ON p.id=s.person_id " + _FOLLOWED +
+                "WHERE s.ended_at IS NULL ORDER BY s.started_at DESC", (self._srv(server),))]
 
     # ── scheduled streams (calendar) ───────────────────────────────────
     def replace_scheduled(self, person_id: int, platform: str, items: List[Dict[str, Any]],
@@ -538,12 +743,15 @@ class Store:
             self._db.commit()
         return new
 
-    def scheduled_between(self, start: float, end: float, group: Optional[str] = None) -> List[Dict[str, Any]]:
+    def scheduled_between(self, start: float, end: float, group: Optional[str] = None,
+                          server: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Upcoming streams of the people ``server`` follows that start in [start, end)."""
         with self._lock:
-            q = ("SELECT s.*, p.name, p.grp, p.hidden, p.main_platform FROM scheduled s "
-                 "JOIN people p ON p.id=s.person_id WHERE s.at >= ? AND s.at < ?" +
-                 (" AND p.grp=?" if group else "") + " ORDER BY s.at")
-            return [dict(r) for r in self._db.execute(q, (start, end, group) if group else (start, end))]
+            q = ("SELECT s.*, p.name, f.grp, f.hidden, p.main_platform FROM scheduled s "
+                 "JOIN people p ON p.id=s.person_id " + _FOLLOWED + "WHERE s.at >= ? AND s.at < ?" +
+                 (" AND f.grp=?" if group else "") + " ORDER BY s.at")
+            args = (self._srv(server), start, end)
+            return [dict(r) for r in self._db.execute(q, args + ((group,) if group else ()))]
 
     def add_manual(self, person_id: int, weekday: int, minute: int, title: str = "", platform: str = "") -> int:
         """/friend schedule: every week on ``weekday`` (0 = Sunday ... 6 = Saturday) at ``minute``
@@ -647,12 +855,13 @@ class Store:
             self._db.commit()
         return row
 
-    def manual(self, group: Optional[str] = None) -> List[Dict[str, Any]]:
+    def manual(self, group: Optional[str] = None, server: Optional[int] = None) -> List[Dict[str, Any]]:
+        """The hand-set weekly times (/friend schedule) of the people ``server`` follows."""
         with self._lock:
-            q = ("SELECT m.*, p.name, p.grp, p.hidden, p.main_platform FROM manual_schedule m "
-                 "JOIN people p ON p.id=m.person_id" + (" WHERE p.grp=?" if group else "") +
+            q = ("SELECT m.*, p.name, f.grp, f.hidden, p.main_platform FROM manual_schedule m "
+                 "JOIN people p ON p.id=m.person_id " + _FOLLOWED + ("WHERE f.grp=?" if group else "") +
                  " ORDER BY m.weekday, m.minute")
-            return [dict(r) for r in self._db.execute(q, (group,) if group else ())]
+            return [dict(r) for r in self._db.execute(q, (self._srv(server),) + ((group,) if group else ()))]
 
     # ── community calendar (flavrpromo/promo.py) ─────────────────────────
 
@@ -801,31 +1010,28 @@ class Store:
     def collab_get(self, cid: int) -> Optional[Dict[str, Any]]:
         """One collab row with the person's name, partners decoded; None when it's gone."""
         with self._lock:
-            r = self._db.execute("SELECT c.*, p.name, p.grp FROM collabs c JOIN people p ON p.id=c.person_id "
-                                 "WHERE c.id=?", (cid,)).fetchone()
+            r = self._db.execute(_COLLAB + "WHERE c.id=?", (self.server, cid)).fetchone()
         return _collab_row(r) if r else None
 
     def collab_near(self, person_id: int, at: float, window: float) -> Optional[Dict[str, Any]]:
         """This person's collab row closest to ``at`` within ``window`` seconds (the same stream)."""
         with self._lock:
-            r = self._db.execute("SELECT c.*, p.name, p.grp FROM collabs c JOIN people p ON p.id=c.person_id "
-                                 "WHERE c.person_id=? AND ABS(c.at - ?) < ? ORDER BY ABS(c.at - ?) LIMIT 1",
-                                 (person_id, at, window, at)).fetchone()
+            r = self._db.execute(_COLLAB + "WHERE c.person_id=? AND ABS(c.at - ?) < ? ORDER BY ABS(c.at - ?) LIMIT 1",
+                                 (self.server, person_id, at, window, at)).fetchone()
         return _collab_row(r) if r else None
 
     def collabs_between(self, a: float, b: float, state: Optional[str] = None) -> List[Dict[str, Any]]:
         """Collab rows whose stream starts in [a, b) (optionally one state), oldest first."""
         with self._lock:
-            q = ("SELECT c.*, p.name, p.grp FROM collabs c JOIN people p ON p.id=c.person_id WHERE c.at >= ? AND c.at < ?"
-                 + (" AND c.state=?" if state else "") + " ORDER BY c.at")
-            return [_collab_row(r) for r in self._db.execute(q, (a, b, state) if state else (a, b))]
+            q = _COLLAB + "WHERE c.at >= ? AND c.at < ?" + (" AND c.state=?" if state else "") + " ORDER BY c.at"
+            args = (self.server, a, b)
+            return [_collab_row(r) for r in self._db.execute(q, args + ((state,) if state else ()))]
 
     def collabs_in_link(self, link: int) -> List[Dict[str, Any]]:
         """The streams (collab rows) of one hand-made collab, oldest first."""
         with self._lock:
             return [_collab_row(r) for r in self._db.execute(
-                "SELECT c.*, p.name, p.grp FROM collabs c JOIN people p ON p.id=c.person_id WHERE c.link=? AND c.link != 0 "
-                "ORDER BY c.at", (link,))]
+                _COLLAB + "WHERE c.link=? AND c.link != 0 ORDER BY c.at", (self.server, link))]
 
     def link_add(self, tags: List[Dict[str, Any]], note: str = "", now: Optional[float] = None) -> int:
         """A new hand-made collab (collabs.link_streams); returns its id."""
