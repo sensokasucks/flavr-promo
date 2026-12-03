@@ -68,3 +68,27 @@ def test_parse_time():
     assert parse_time("12 am") == 0 and parse_time("12 PM") == 12 * 60
     assert parse_time("9") == 9 * 60
     assert parse_time("25:00") is None and parse_time("13 pm") is None and parse_time("soon") is None
+
+
+async def test_refused_command_sync_does_not_stop_the_bot(caplog):
+    """Discord refusing the slash commands at start-up ("Missing Access": wrong GUILD_ID / DISCORD_TOKEN
+    pair, or an invite without applications.commands) must not raise out of setup_hook. It used to,
+    and the container then restarted in a loop (Sen's live stack, 2026-12-03)."""
+    import discord
+
+    class Resp:                                 # the two things discord.HTTPException reads off a response
+        status, reason = 403, "Forbidden"
+
+    s = config.load({"DISCORD_TOKEN": "secret-token", "OWNER_ID": "1", "GUILD_ID": "123"})
+    store = Store(":memory:")
+    groups.init(store)
+    bot = PromoBot(s, store, Pinger(store, None), Watcher(store, {}, {}))
+
+    async def refuse(guild=None):
+        raise discord.Forbidden(Resp(), {"code": 50001, "message": "Missing Access"})
+    bot.tree.sync = refuse
+    await bot.setup_hook()                      # must come back instead of raising
+    assert "123" in bot.sync_problem and "GUILD_ID" in bot.sync_problem and "DISCORD_TOKEN" in bot.sync_problem
+    assert "secret-token" not in bot.sync_problem and "secret-token" not in caplog.text
+    assert "Slash commands were NOT set up" in caplog.text
+    await bot.close()
