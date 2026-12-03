@@ -2064,7 +2064,7 @@ class PromoBot(discord.Client):
                                       "checked.", ephemeral=True)
 
         @server_cmd.command(name="move", description="Move my home to a new Discord server (your list and settings come along)")
-        @app_commands.describe(server="The NEW server's id (right-click its icon → Copy Server ID). The current home's id cancels.")
+        @app_commands.describe(server="The NEW server's id (right-click icon → Copy Server ID). This server's id: cancel, or tidy up.")
         async def server_move(inter: discord.Interaction, server: str):
             """Step 1 of moving home to a new Discord server. Nothing moves here: this only checks the id
             and leaves the note (kv Store.MOVE_KEY) that makes the next start with GUILD_ID = that id a
@@ -2079,9 +2079,36 @@ class PromoBot(discord.Client):
                 return
             if sid == home:
                 waiting = bot.moving_to()
-                bot.store.delete(bot.store.MOVE_KEY)
-                await inter.response.send_message(f"The move to `{waiting}` is cancelled." if waiting else
-                                                  "This server is already my home.", ephemeral=True)
+                if waiting:
+                    bot.store.delete(bot.store.MOVE_KEY)
+                    await inter.response.send_message(f"The move to `{waiting}` is cancelled.", ephemeral=True)
+                    return
+                # Already home (GUILD_ID was changed first, without this command, Sen 2026-12-03): do the
+                # tidy-up half of a move now. Only what points OUTSIDE this server is forgotten
+                # (Store.forget_strays), so running it on a healthy home changes nothing.
+                guild = bot.get_guild(home)
+                if guild is None:
+                    await inter.response.send_message(
+                        "This server is already my home, but I can't see it on Discord right now (I'm not in it, or "
+                        "Discord isn't connected), so I can't tell which saved channels belong to it. Add me to it "
+                        "and run this again.", ephemeral=True)
+                    return
+                channels = {str(c.id) for c in list(guild.channels) + list(getattr(guild, "threads", []))}
+                roles = {int(r.id) for r in guild.roles}
+                n = bot.store.forget_strays(lambda c: c in channels, lambda r: r in roles)
+                parts = [f"{n[k]} {label}" for k, label in (("live", "go-live channel(s)"), ("calendar", "calendar channel(s)"),
+                                                           ("talent", "talent channel(s)"), ("roles", "community calendar role(s)"),
+                                                           ("cards", "running go-live card(s)")) if n[k]]
+                if not parts:
+                    await inter.response.send_message("This server is already my home, and nothing saved points at "
+                                                      "another server. Nothing to tidy.", ephemeral=True)
+                    return
+                if bot.calendar is not None and hasattr(bot.calendar, "poke"):
+                    bot.calendar.poke()         # the boards re-read their channels now
+                await inter.response.send_message(
+                    f"This server is already my home. I forgot what still pointed at another server: {', '.join(parts)}. "
+                    "Your streamer list and other settings are untouched. Now run /setup live-channel and "
+                    "/setup calendar-channel here (and /talent channel for anyone who had their own channel).", ephemeral=True)
                 return
             if not sid:
                 await inter.response.send_message("That isn't a server id.", ephemeral=True)

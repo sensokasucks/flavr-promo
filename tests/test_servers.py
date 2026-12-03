@@ -474,3 +474,46 @@ def test_start_up_settles_home_by_guild_id(tmp_path):
     s = Store(":memory:", home_server=HOME)
     settle_home(s, config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "GUILD_ID": str(OTHER), "TEST_MODE": "1"}))
     assert s.server == HOME
+
+
+def test_forget_strays_only_drops_what_is_outside_the_home_server():
+    """/server move with the home's own id (Sen 2026-12-03: GUILD_ID was changed before the command):
+    left-overs of the older server go, places that are in this server stay."""
+    s = Store(":memory:", home_server=HOME)
+    old, new = s.add_person("Mochi", "flavr"), s.add_person("Kuro", "flavr")
+    s.set_talent(old, talent_channel="901")                  # a channel of the older server
+    s.set_talent(new, talent_channel="12")                   # one that is here
+    s.put("talent_post.%d" % old, {"message": "1"})
+    s.put("live_channel.flavr", "900")
+    s.put("live_channel.friends", "11")
+    s.put("calendar_channel.flavr", "902")
+    s.put("calendar_post.flavr", {"message": "5"})
+    s.put("promo.roles", [70, 71])
+    here = {"11", "12"}
+    n = s.forget_strays(lambda c: c in here, lambda r: r == 71)
+    assert n == {"live": 1, "calendar": 1, "talent": 1, "roles": 1, "cards": 0}
+    assert s.get("live_channel.flavr") is None and s.get("live_channel.friends") == "11"
+    assert s.get("calendar_channel.flavr") is None and s.get("calendar_post.flavr") is None
+    assert s.get("talent_post.%d" % old) is None and s.get("promo.roles") == [71]
+    by = {p["name"]: p["talent_channel"] for p in s.people()}
+    assert by == {"Mochi": "", "Kuro": "12"}
+    assert sum(s.forget_strays(lambda c: c in here, lambda r: r == 71).values()) == 0     # a second run finds nothing
+
+
+async def test_server_move_to_home_tidies_through_the_commands_page():
+    from flavrpromo import command_forms
+    bot, store = make_bot()[:2]
+    store.put("live_channel.flavr", "900")
+
+    class Thing:
+        def __init__(self, id):
+            self.id = id
+
+    class Guild:
+        id, name, channels, threads, roles = HOME, "Home", [Thing(11)], [], [Thing(71)]
+    bot.get_guild = lambda gid: Guild() if gid == HOME else None
+    r = await command_forms.run(bot, "server move", {"server": str(HOME)})
+    assert "1 go-live channel(s)" in r["messages"][0]["text"] and store.get("live_channel.flavr") is None
+    r = await command_forms.run(bot, "server move", {"server": str(HOME)})
+    assert "Nothing to tidy" in r["messages"][0]["text"]
+    await bot.close()
