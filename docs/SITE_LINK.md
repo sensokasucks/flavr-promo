@@ -6,7 +6,7 @@ talent also carries their channels, X handle, own links, sign-off lines, most-st
 on now, this week's planned streams (platform schedules and /friend schedule times, collabs marked)
 and last week's finished ones (with VOD links), plus the bot's TZ. Changes people make on the website
 (a group's name, blurb or colour, its "Join our Discord" invite link and its mascot's name, lines and
-picture; a talent's name, tagline, bio, X handle, X posts box on/off, own
+picture, its colour scheme on the website (kept only to send back, vtuberhq-site docs/THEMES.md); a talent's name, tagline, bio, X handle, X posts box on/off, own
 links and sign-off lines; promos added, removed or hidden; the talent's picture, banner and weekly
 schedule picture; a manager hiding a talent's change, which comes back as an ordinary change putting
 the old values back; a manager linking a talent to a Discord account, by id or with an invite link) come
