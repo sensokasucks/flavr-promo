@@ -240,6 +240,42 @@ class ServerTree(app_commands.CommandTree):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self.client.gate(interaction)
 
+    async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError) -> None:
+        """A command failed. discord.py's own handler only writes the log, and the person in Discord sees
+        "The application did not respond" with no reason (Sen 2026-12-03: /setup live-channel with a
+        channel the bot could not see). This keeps the log line and also answers, only to the person who
+        ran the command, in plain words (``error_words``). Suggestions being typed get no answer."""
+        await super().on_error(interaction, error)          # the full traceback still goes to the log
+        if interaction.type == discord.InteractionType.autocomplete:
+            return
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(error_words(error), ephemeral=True, allowed_mentions=NO_PINGS)
+            else:
+                await interaction.response.send_message(error_words(error), ephemeral=True, allowed_mentions=NO_PINGS)
+        except discord.HTTPException:
+            pass                            # too late to answer (Discord allows 3 seconds); the log has it
+
+
+def error_words(error: Exception) -> str:
+    """What ServerTree.on_error tells the person, for the failures a server owner can fix themself; any
+    other error gets a short "look at the log" line with the error's name (never a traceback)."""
+    if isinstance(error, app_commands.TransformerError) and error.type in (
+            discord.AppCommandOptionType.channel, discord.AppCommandOptionType.role, discord.AppCommandOptionType.user):
+        what = error.type.name
+        if what == "channel":
+            return (f"I can't see the channel **{error.value}**, so I can't use it. Check that I'm a member of this "
+                    "server (not only my commands: invite me with both `bot` and `applications.commands` ticked) and "
+                    "that I have View Channel and Send Messages in that channel, then run the command again.")
+        return (f"I can't find that {what} (**{error.value}**) in this server. Check that I'm a member of this server "
+                "(invited with `bot` and `applications.commands`), then run the command again.")
+    cause = getattr(error, "original", error)
+    if isinstance(cause, discord.Forbidden):
+        return ("Discord wouldn't let me do that: I'm missing a permission here. I need View Channel, Send Messages, "
+                "Embed Links, Attach Files and Read Message History in the channels I post in.")
+    return (f"That command hit an error ({type(cause).__name__}), so nothing was changed by it as far as I can tell. "
+            "The bot's log has the details.")
+
 
 class PromoBot(discord.Client):
     """FlaVR Promo's Discord client. Made once by flavrpromo/__main__.py.
