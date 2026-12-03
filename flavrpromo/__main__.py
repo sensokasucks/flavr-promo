@@ -2,10 +2,10 @@
 Start FlaVR Promo: ``python -m flavrpromo`` (the Docker image's command).
 
 Builds, in order: settings (environment), the database (copied once from FlaVR Bot's on the first
-start, flavrpromo/import_old.py), the web server (calendar pages, /live.json), the owner's DMs, the
+start, flavrpromo/import_old.py; changed to the master list with a safety copy, flavrpromo/store.py), the web server (calendar pages, /live.json), the owner's DMs, the
 go-live watcher with its platform checkers, the Discord client, the weekly calendar (its posts and
-its pages) and the community calendar (flavrpromo/promo.py, streams members add from their posts),
-and runs them all on one event loop until the container stops.
+its pages), the community calendar (flavrpromo/promo.py, streams members add from their posts) and
+the nightly backup (flavrpromo/backup.py), and runs them all on one event loop until the container stops.
 
 Split from FlaVR Bot on 2026-11-20: Stream Core, Wake-on-LAN, server care and the after-stream recap
 stay there; everything about other people's streams, the calendar and the reports lives here.
@@ -22,7 +22,8 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import article_editor, card_page, collab_page, command_forms, config, groups, host_picker, hosts, settings_page, tall_page
+from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, settings_page, tall_page
+from .backup import Backups
 from .bot import PromoBot
 from .calendar_post import CalendarPoster
 from .import_old import maybe_import
@@ -55,7 +56,11 @@ async def main() -> int:
         maybe_import(db_path, Path(s.import_dir))     # first start only: FlaVR Bot's calendar data
     except Exception:
         log.exception("Couldn't copy FlaVR Bot's data; starting with an empty calendar")
-    store = Store(db_path)
+    # GUILD_ID is the HOME server: everyone followed so far belongs to it (the master list, flavrpromo/store.py)
+    store = Store(db_path, home_server=s.guild_id)
+    if store.safety_copy:
+        log.info("Changed the database to the master list (one streamer list, followed per server). "
+                 "A copy from before the change is at %s", store.safety_copy)
     groups.init(store)                      # custom groups (/group add) live in this database
     folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)
     if folded:
@@ -81,6 +86,13 @@ async def main() -> int:
         pinger = Pinger(store, send, tz=s.timezone, quiet=s.quiet_hours, live=lambda: watcher.owner_live() is True)
         pinger.load_quiet()         # quiet hours changed with /pings quiet win over QUIET_HOURS
         bot = PromoBot(s, store, pinger, watcher)
+        # the nightly pack-up of DATA_DIR into BACKUP_DIR (flavrpromo/backup.py); a failed one DMs the owner
+        # directly (not through the pings switches or quiet hours: a missing backup should be heard of)
+        backups = Backups(store, s.data_dir, s.backup_dir, s.backup_passphrase, keep=s.backup_keep,
+                          hour=s.backup_hour, tz=s.timezone, notify=send)
+        if not s.backup_passphrase:
+            log.warning("BACKUP_PASSPHRASE is empty: backups are not locked and leave out the stack's settings "
+                        "(tokens, keys). Set it to get a backup a new machine can be rebuilt from (docs/BACKUP.md).")
         shooter = Screenshotter(s.chromium_path)
         poster = CalendarPoster(store, bot, ImageCache(Path(s.data_dir) / "cache" / "img", http), shooter,
                                 tz=s.timezone, preview_hour=s.calendar_preview_hour,
@@ -115,6 +127,7 @@ async def main() -> int:
         server.extra_routes.append(lambda app: tall_page.add_routes(app, poster))     # tall picture builder
         server.extra_routes.append(lambda app: command_forms.add_routes(app, poster))
         server.extra_routes.append(lambda app: collab_page.add_routes(app, poster))   # /settings/collabs
+        server.extra_routes.append(lambda app: backup_page.add_routes(app, backups))  # /settings/backup
         # game genres / summary / store link from IGDB with the Twitch keys (flavrpromo/gameinfo.py)
         bot.game_info = GameInfo(store, checkers["twitch"])
         poster.game_info = bot.game_info             # the tall picture builder's game picker (tall_page.py, recipes.py)
@@ -157,7 +170,8 @@ async def main() -> int:
                  asyncio.create_task(after_ready(fill_in), name="backfill"),
                  asyncio.create_task(after_ready(poster.run), name="calendar"),
                  asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"),
-                 asyncio.create_task(after_ready(bot.promo.run), name="community")]
+                 asyncio.create_task(after_ready(bot.promo.run), name="community"),
+                 asyncio.create_task(after_ready(backups.run), name="backups")]      # after ready: a failure DMs the owner
         for platform, checker in checkers.items():
             if checker.ready:
                 tasks.append(asyncio.create_task(watch(platform), name=f"watch-{platform}"))

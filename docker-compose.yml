@@ -30,11 +30,20 @@ services:
       CHROMIUM_PATH: ${CHROMIUM_PATH:-}
       PROMO_WEEKLY_LIMIT: ${PROMO_WEEKLY_LIMIT:-7}
       PROMO_WAIT_HOURS: ${PROMO_WAIT_HOURS:-6}
+      # nightly backup (flavrpromo/backup.py, docs/BACKUP.md)
+      BACKUP_PASSPHRASE: ${BACKUP_PASSPHRASE:-}
+      BACKUP_HOUR: ${BACKUP_HOUR:-4}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
     volumes:
       - flavr-promo-data:/data
+      # where the nightly backups go. BACKUP_FOLDER empty = a volume on this PC (survives redeploys, NOT a
+      # wipe of the PC); set it to a folder that lives on another machine, e.g. a mounted share
+      # (docs/BACKUP.md). The container writes as user id 1000.
+      - ${BACKUP_FOLDER:-flavr-promo-backups}:/backup
       # FlaVR Bot's data folder, read-only, for the one-time copy on the first start
       # (flavrpromo/import_old.py). IMPORT_DIR empty = ./import, an empty folder in this repo.
       - ${IMPORT_DIR:-./import}:/import:ro
 
 volumes:
   flavr-promo-data:
+  flavr-promo-backups:

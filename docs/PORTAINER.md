@@ -43,6 +43,8 @@ cleared afterwards; it is never written to.
   own address, port 3871 (`LISTEN_PORT`). FlaVR Bot can ask `http://<this PC>:3871/live.json` whether
   you're live (its `PROMO_URL` setting).
 * The database is in the named volume `flavr-promo_flavr-promo-data` (`/data` inside). Redeploys keep it.
+* Backups: every night the data folder is packed into one checked file. Set `BACKUP_PASSPHRASE` and
+  `BACKUP_FOLDER`, and see [BACKUP.md](BACKUP.md) for that and for moving to another machine.
 * If this PC runs a firewall (ufw), allow the port from the home network only:
   `sudo ufw allow from 192.168.1.0/24 to any port 3871 proto tcp` (use your own network). Never forward
   it on the router.
