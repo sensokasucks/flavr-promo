@@ -77,5 +77,9 @@ editing there, talent channels, and the community calendar's roles (they are tha
 already in the old server stay as they are; the bot stops touching them and takes its slash commands
 away there. It does not leave the old server by itself: remove it there when you are ready.
 
+If the old server is already gone (deleted, or the bot was removed from it), step 1 can't be typed in
+Discord. Run it from the bot's own page instead: `http://<the bot's PC>:3871/settings/commands`, find
+"server move", fill in the new server's id and press Run. The rest of the steps are the same.
+
 Take a backup first (Backups page). Changing `GUILD_ID` WITHOUT `/server move` also makes the new id
 home, but keeps the old channels: that path is for putting a wrong `GUILD_ID` right, not for a move.
