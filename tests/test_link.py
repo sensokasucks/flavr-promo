@@ -338,3 +338,30 @@ def test_stack_file_runs_both_roles_from_one_image():
     assert "DISCORD_TOKEN" not in data["environment"]                           # the Data side never gets the bot token
     assert "flavr-promo-data:/data" in data["volumes"] and "flavr-promo-data:/data" in bot["volumes"]
     assert bot["depends_on"]["flavr-promo-data"]["condition"] == "service_healthy"
+
+
+async def test_data_side_lets_go_for_a_restore_and_waits_it_out(tmp_path):
+    """The Backups page's Restore with two containers: the Data side's look-out ends when the note
+    appears, and its start-up waits until the Discord side has unpacked."""
+    import json
+    from flavrpromo import backup
+    data = tmp_path / "data"
+    data.mkdir()
+    watch = asyncio.create_task(link.restore_watch(data, every=0.01))
+    await asyncio.sleep(0.05)
+    assert not watch.done()
+    backup.ask_restore(data, "flavr-promo-x.fpb")
+    await asyncio.wait_for(watch, 1)
+    wait = asyncio.create_task(link.wait_for_restore(data, every=0.01))
+    await asyncio.sleep(0.05)
+    assert not wait.done()
+    (data / backup.RESTORE_MARK).rename(data / backup.RESTORE_RUNNING)      # the unpack is going on
+    await asyncio.sleep(0.05)
+    assert not wait.done()
+    (data / backup.RESTORE_RUNNING).unlink()
+    await asyncio.wait_for(wait, 1)
+    # a restore it slept through: the result's time changed
+    watch = asyncio.create_task(link.restore_watch(data, every=0.01))
+    await asyncio.sleep(0.03)
+    (data / backup.RESTORE_RESULT).write_text(json.dumps({"ok": True, "at": 5}))
+    await asyncio.wait_for(watch, 1)

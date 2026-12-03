@@ -32,7 +32,11 @@ Rules
   watcher tells the bot goes through the `outbox` table, what the bot asks of the watcher through
   `jobs`, and what the bot reads of the watcher's memory through kv "watcher_state"; a new call
   between the halves needs one of those three, and must still work with role "all".
+  The one exception is a restore (the database itself is swapped): note files in DATA_DIR,
+  `link.restore_watch` / `link.wait_for_restore`; the Discord half unpacks, the Data half waits.
 - Backups (`flavrpromo/backup.py`, docs/BACKUP.md): a new file or folder in DATA_DIR is packed unless
   it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
+  The Backups page's Restore never touches the open database: it leaves `restore-pending.json`, stops
+  the bot, and `restore_pending` unpacks at the top of `__main__.main()` before `Store` is opened.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

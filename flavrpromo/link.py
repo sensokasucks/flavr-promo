@@ -388,6 +388,36 @@ def data_beat(db_path: Path | str) -> Optional[float]:
         return None
 
 
+# ── a restore from the Backups page (flavrpromo/backup.py) ───────────────
+# The Discord container has the page, the backup folder and the passphrase, so it unpacks (at its own
+# start-up, backup.restore_pending). The Data container only has to let go of the database and come
+# back on the restored one. No table can carry this (the database itself is what gets swapped), so the
+# signal is the note files in DATA_DIR, which both containers see.
+
+async def restore_watch(data_dir: Path | str, every: float = 3.0) -> None:
+    """The Data container's look-out (a task in flavrpromo/__main__.py run_data): returns when a restore
+    is asked for or has just happened, which ends the container so Docker restarts it. ``every``:
+    seconds between looks. Also catches a restore it slept through (the result's time changed)."""
+    from .backup import restore_result, restore_waiting
+    seen = restore_result(data_dir).get("at")
+    while True:
+        if restore_waiting(data_dir) or restore_result(data_dir).get("at") != seen:
+            return
+        await asyncio.sleep(every)
+
+
+async def wait_for_restore(data_dir: Path | str, every: float = 2.0) -> None:
+    """The Data container's first step at start-up: wait while a restore is asked for or going on, so
+    it never opens a database that is about to be moved aside. It waits as long as it takes (the
+    Discord container does the unpack when it starts; if that one is stopped, start it)."""
+    from .backup import restore_waiting
+    waited = 0.0
+    while restore_waiting(data_dir):
+        if waited % 30 == 0:
+            log.info("A backup is being restored by the flavr-promo container; waiting for it to finish...")
+        await asyncio.sleep(every)
+        waited += every
+
 async def wait_for_data(db_path: Path | str, patience: float = 180.0) -> bool:
     """The Discord container's first step: wait until the Data container is up (it makes and updates
     the database, so the two don't both try to on a fresh start or right after an update). True when it
