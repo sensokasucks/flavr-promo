@@ -13,6 +13,13 @@ the old values back; a manager linking a talent to a Discord account, by id or w
 back here, are checked again, and are saved into the bot's own database. Linking from the website is
 the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
 
+**Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
+message menu) go to the website's **Community** group page only for people who said yes:
+`/community website show:True` in Discord, or a talent ticking "Show my community calendar streams" on
+their own website page (only they can, not you and not a manager: it's their own yes).
+`/community website show:False` (or unticking) takes them off with the next push. The website gets the
+platform, the channel's name, title, game, time and link, never the poster's Discord name or id.
+
 **Pictures:** the website keeps the uploaded pictures; the bot keeps a copy of every one in use in
 `DATA_DIR/site_pictures` (so the nightly backup holds them), downloading new ones after each round.
 If the website ever loses some (a new Nanode, a lost volume), it says so and the bot sends them back.
@@ -107,7 +114,10 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 4. Add a promo on a talent page. Within a minute `/friend promo list` shows it in Discord.
 5. Upload a picture on a talent's My page. Within a minute or two it shows **done**, and a `.webp` file
    with the same name appears in the bot's data folder under `site_pictures`.
-6. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
+6. In the test server, run `/community website show:True` and add one of your streams with
+   `/community schedule`. Within a minute or two it shows under "Community streams" on the test
+   website's Community group page (`https://test.vtuberhq.com/?group=community`).
+7. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
    things: the test bot is only in the test server, so it can't confirm Manage Server in the live
    servers, and changes from live-server managers come back **refused**. That is expected on test.
 
