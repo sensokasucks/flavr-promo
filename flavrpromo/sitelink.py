@@ -21,7 +21,8 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
   servers  every server this bot serves (store.servers); the TEST stack marks its own server "test"
   groups   each server's groups (flavrpromo/groups.py, per server), with what the website set on them:
            blurb and the group page extras (2026-12-03): discord (the "Join our Discord" invite, "" =
-           no button), mascot_name, mascot_lines, mascot_picture. Group keys are one list for the whole
+           no button), mascot_name, mascot_lines, mascot_picture, and scheme (the group's colour scheme
+           on the website, "" = the website's own; added 2026-12-03 too). Group keys are one list for the whole
            website (they become subdomains): the home server's keep their key ("flavr"), every other
            server's get "-" + the last 4 digits of its id ("main-4821"). ``site_key`` / ``GroupMap``.
   talents  the master list (store.everyone), id = people.id, with the groups of every server that
@@ -46,7 +47,7 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
-                               (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture)
+                               (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture, scheme)
   talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
@@ -126,6 +127,9 @@ X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 MATCH_WINDOW = 2 * 3600      # a planned time this close to a real start (or a collab row) is the same stream
 # a picture the website made: 32 hex digits + ".webp" (vtuberhq-site sitedata.PICTURE_NAME_RE)
 PICTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
+# a group's website colour scheme key in a group_update (groups.EXTRAS "scheme"): only its shape is
+# checked here; the website knows the list (vtuberhq-site vtuberhq/themes.py KEY_RE: keep the same)
+SCHEME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 # talent_picture's "kind" -> people column (website sitedata.PICTURE_FIELDS / pictures.KINDS: keep in step)
 PICTURE_FIELDS = {"picture": "picture", "banner": "banner", "schedule": "schedule_pic"}
 COPIES_PER_ROUND = 10        # pictures downloaded / sent back per round at most (the rest next round)
@@ -302,7 +306,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
     group_list = [{"key": sk, "title": g.get("name") or sk, "home_server": str(gm.by_site[sk][0]),
                    "blurb": g.get("blurb") or "", "colour": g.get("colour") or "",
                    "discord": g.get("discord") or "", "mascot_name": g.get("mascot_name") or "",
-                   "mascot_lines": list(g.get("mascot_lines") or []), "mascot_picture": g.get("mascot_picture") or ""}
+                   "mascot_lines": list(g.get("mascot_lines") or []), "mascot_picture": g.get("mascot_picture") or "",
+                   "scheme": g.get("scheme") or ""}
                   for sk, g in gm.info.items() if gm.by_site[sk][0]]
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
     for r in store.merch():
@@ -458,6 +463,11 @@ class EditApplier:
             if not isinstance(pic, str) or (pic and not PICTURE_NAME_RE.match(pic)):
                 raise Refused("not understood")
             out["mascot_picture"] = pic
+        if "scheme" in data:
+            scheme = data["scheme"]
+            if not isinstance(scheme, str) or (scheme and not SCHEME_RE.match(scheme)):
+                raise Refused("not understood")
+            out["scheme"] = scheme
         return out
 
     async def _talent_update(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:

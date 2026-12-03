@@ -395,3 +395,24 @@ async def test_group_page_extras_from_the_website():
     # a hide from the website is an ordinary change from a manager
     await a.apply(edit("talent_update", MANAGER, talent=str(mochi), bio="old bio", hides=7))
     assert s.person("Mochi")["bio"] == "old bio"
+
+
+# ── a group's colour scheme on the website (2026-12-03, vtuberhq-site vtuberhq/themes.py) ──
+async def test_group_scheme_from_the_website_is_kept_and_sent_back():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    edit = lambda op, by, **d: {"id": 1, "op": op, "by": str(by), "data": d}      # noqa: E731
+    assert groups.all_groups()["flavr"]["scheme"] == ""                          # the website's own
+    await a.apply(edit("group_update", OWNER, group="flavr", scheme="ocean"))
+    assert groups.all_groups()["flavr"]["scheme"] == "ocean"
+    snap = build_snapshot(s)
+    assert next(g for g in snap["groups"] if g["key"] == "flavr")["scheme"] == "ocean"
+    # only the shape is checked here (the website keeps the list); a bad one changes nothing
+    for bad in ("Ocean;}", "../x", 5, "x" * 30):
+        try:
+            await a.apply(edit("group_update", OWNER, group="flavr", scheme=bad))
+            raise AssertionError(bad)
+        except Refused:
+            pass
+    await a.apply(edit("group_update", OWNER, group="flavr", scheme=""))         # back to the website's own
+    assert groups.all_groups()["flavr"]["scheme"] == ""
