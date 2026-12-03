@@ -5,9 +5,11 @@ shows real data instead of the made-up demo. For the public talent and group pag
 talent also carries their channels, X handle, own links, sign-off lines, most-streamed games, the stream
 on now, this week's planned streams (platform schedules and /friend schedule times, collabs marked)
 and last week's finished ones (with VOD links), plus the bot's TZ. Changes people make on the website
-(a group's name, blurb or colour; a talent's name, tagline, bio, X handle, X posts box on/off, own
+(a group's name, blurb or colour, its "Join our Discord" invite link and its mascot's name, lines and
+picture; a talent's name, tagline, bio, X handle, X posts box on/off, own
 links and sign-off lines; promos added, removed or hidden; the talent's picture, banner and weekly
-schedule picture; a manager linking a talent to a Discord account, by id or with an invite link) come
+schedule picture; a manager hiding a talent's change, which comes back as an ordinary change putting
+the old values back; a manager linking a talent to a Discord account, by id or with an invite link) come
 back here, are checked again, and are saved into the bot's own database. Linking from the website is
 the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
 
@@ -88,10 +90,13 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
    the overview shows your real servers, groups and talents. "Last sent from home" shows a time.
 2. Change a group's blurb on the website. Within a minute the change shows as **done** under "Latest
    changes", and the group's details in the bot carry it (`/group list`).
-3. Add a promo on a talent page. Within a minute `/friend promo list` shows it in Discord.
-4. Upload a picture on a talent's My page. Within a minute or two it shows **done**, and a `.webp` file
+3. On the group's Edit page, set the mascot's name and a line (and an invite link if you want the
+   "Join our Discord" button). The group page shows the speech bubble at once; within a minute or two
+   the change shows **done**, and an uploaded mascot picture gets its copy in `site_pictures` too.
+4. Add a promo on a talent page. Within a minute `/friend promo list` shows it in Discord.
+5. Upload a picture on a talent's My page. Within a minute or two it shows **done**, and a `.webp` file
    with the same name appears in the bot's data folder under `site_pictures`.
-5. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
+6. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
    things: the test bot is only in the test server, so it can't confirm Manage Server in the live
    servers, and changes from live-server managers come back **refused**. That is expected on test.
 

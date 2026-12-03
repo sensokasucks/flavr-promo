@@ -4,7 +4,8 @@ Manage Server). Each group has its own go-live channel, calendar post, recap and
 keyed by the group's key (a short lower-case slug of its name, e.g. "Art Pals" → "art-pals").
 
 Saved in the database (kv ``groups``): {key: {"name": shown name, "colour": "#rrggbb"}} for the
-custom groups only; the built-in three are in DEFAULTS and can't be removed (their colour and name
+custom groups only (plus, for any group, what the website's dashboard set: "blurb", and the group page
+extras of 2026-12-03 "discord" / "mascot_name" / "mascot_lines" / "mascot_picture", see ``update``); the built-in three are in DEFAULTS and can't be removed (their colour and name
 can be changed). Removing a custom group moves its people to Friends.
 
 Per server (many servers, 2026-12-03): kv ``groups`` is each server's own (flavrpromo/store.py), so the
@@ -66,16 +67,19 @@ def _saved() -> Dict[str, Dict[str, str]]:
 
 
 def all_groups() -> Dict[str, Dict[str, Any]]:
-    """{key: {name, colour, blurb, builtin}} in order: FlaVR, Friends, then custom ones by name.
-    ``blurb`` is the short text the website shows under the group's name ("" = none; set on the
-    website's dashboard, flavrpromo/sitelink.py)."""
+    """{key: {name, colour, blurb, discord, mascot_name, mascot_lines, mascot_picture, builtin}} in order:
+    FlaVR, Friends, then custom ones by name. ``blurb`` is the short text the website shows under the
+    group's name ("" = none); ``discord`` / ``mascot_*`` are the website group page's "Join our Discord"
+    invite link and mascot (EXTRAS). All of them are set on the website's dashboard
+    (flavrpromo/sitelink.py) and only sent back to the website."""
     saved = _saved()
     out: Dict[str, Dict[str, Any]] = {}
     defaults = _defaults()
     for k, d in defaults.items():
-        out[k] = {"blurb": "", **d, **saved.get(k, {}), "builtin": True}
+        out[k] = {"blurb": "", **EXTRAS, **d, **saved.get(k, {}), "builtin": True}
     for k in sorted((k for k in saved if k not in defaults), key=lambda k: saved[k].get("name", k).lower()):
-        out[k] = {"name": saved[k].get("name") or k, "colour": saved[k].get("colour") or "#2ae0d4",
+        out[k] = {**EXTRAS, **{f: saved[k][f] for f in EXTRAS if f in saved[k]},
+                  "name": saved[k].get("name") or k, "colour": saved[k].get("colour") or "#2ae0d4",
                   "blurb": saved[k].get("blurb") or "", "builtin": False}
     return out
 
@@ -134,12 +138,22 @@ def add(display: str, col: str = "#2ae0d4") -> str:
 
 
 BLURB_MAX = 300             # letters; the website's limit too (vtuberhq/sitedata.py BLURB_MAX)
+# The website group page extras (2026-12-03), set on the website's dashboard and only sent back there
+# (flavrpromo/sitelink.py checks them before ``update``). Limits = the website's (vtuberhq/sitedata.py
+# MASCOT_NAME_MAX, MASCOT_LINE_MAX, MAX_MASCOT_LINES, INVITE_RE): keep them in step.
+EXTRAS: Dict[str, Any] = {"discord": "", "mascot_name": "", "mascot_lines": [], "mascot_picture": ""}
+MASCOT_NAME_MAX = 40        # letters
+MASCOT_LINE_MAX = 140       # letters per speech bubble line
+MAX_MASCOT_LINES = 12
+# "Join our Discord": an invite link, https only (empty = no button, the default)
+INVITE_RE = re.compile(r"^https://(?:discord\.gg|(?:www\.)?discord(?:app)?\.com/invite)/[A-Za-z0-9-]{2,32}/?$")
 
 
 def update(key: str, display: Optional[str] = None, col: Optional[str] = None,
-           blurb: Optional[str] = None) -> None:
-    """Rename a group, change its colour or its website blurb (the built-in ones too); the key never
-    changes. ``blurb`` "" clears it, None leaves it."""
+           blurb: Optional[str] = None, **extras: Any) -> None:
+    """Rename a group, change its colour, its website blurb or a website extra (``extras``: any of
+    EXTRAS' names, already checked by the caller); the built-in groups too. The key never changes.
+    ``blurb`` "" clears it, None leaves it; an extra left out stays as it is."""
     saved = _saved()
     cur = dict(saved.get(key, {}))
     if display:
@@ -148,6 +162,9 @@ def update(key: str, display: Optional[str] = None, col: Optional[str] = None,
         cur["colour"] = col
     if blurb is not None:
         cur["blurb"] = blurb.strip()[:BLURB_MAX]
+    for f, v in extras.items():
+        if f in EXTRAS:
+            cur[f] = v
     saved[key] = cur
     _store.put("groups", saved)
 

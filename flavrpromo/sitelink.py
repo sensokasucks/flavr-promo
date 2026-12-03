@@ -19,7 +19,9 @@ so the test stack sends an Access service token too (SITE_ACCESS_ID / SITE_ACCES
 
 What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both in step):
   servers  every server this bot serves (store.servers); the TEST stack marks its own server "test"
-  groups   each server's groups (flavrpromo/groups.py, per server). Group keys are one list for the whole
+  groups   each server's groups (flavrpromo/groups.py, per server), with what the website set on them:
+           blurb and the group page extras (2026-12-03): discord (the "Join our Discord" invite, "" =
+           no button), mascot_name, mascot_lines, mascot_picture. Group keys are one list for the whole
            website (they become subdomains): the home server's keep their key ("flavr"), every other
            server's get "-" + the last 4 digits of its id ("main-4821"). ``site_key`` / ``GroupMap``.
   talents  the master list (store.everyone), id = people.id, with the groups of every server that
@@ -44,6 +46,7 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
+                               (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture)
   talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
@@ -52,6 +55,8 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
                                ``by`` is the manager even when the person accepted an invite link.
+A manager hiding a talent's change on the website arrives as an ordinary talent_update / talent_picture
+that puts the old values back, with "hides": <website change id> ("shows" for Show again); only logged.
 Manage Server is asked of Discord itself at that moment (``may_manage`` in flavrpromo/bot.py's half:
 the member's permissions in that server), so a manager who lost the role can't change anything even
 if the website still thinks they can.
@@ -285,7 +290,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
     servers = [{"id": str(sid), "name": name, "test": bool(test_server) and sid == test_server}
                for sid, name in gm.server_names.items() if sid]
     group_list = [{"key": sk, "title": g.get("name") or sk, "home_server": str(gm.by_site[sk][0]),
-                   "blurb": g.get("blurb") or "", "colour": g.get("colour") or ""}
+                   "blurb": g.get("blurb") or "", "colour": g.get("colour") or "",
+                   "discord": g.get("discord") or "", "mascot_name": g.get("mascot_name") or "",
+                   "mascot_lines": list(g.get("mascot_lines") or []), "mascot_picture": g.get("mascot_picture") or ""}
                   for sk, g in gm.info.items() if gm.by_site[sk][0]]
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
     for r in store.merch():
@@ -407,8 +414,41 @@ class EditApplier:
             raise Refused("a group needs a name")
         if "colour" in data and colour is None:
             raise Refused("not a colour")
+        extras = self._group_extras(data)
         with self.store.as_server(sid):
-            groups.update(key, display=title, col=colour, blurb=blurb)
+            groups.update(key, display=title, col=colour, blurb=blurb, **extras)
+
+    @staticmethod
+    def _group_extras(data: Dict[str, Any]) -> Dict[str, Any]:
+        """The group page extras in a group_update, checked (groups.EXTRAS, the website's limits):
+        only the ones present; Refused when one is the wrong shape, so nothing of the edit is saved."""
+        out: Dict[str, Any] = {}
+        if "discord" in data:
+            link = data["discord"]
+            if not isinstance(link, str) or (link and not groups.INVITE_RE.match(link)):
+                raise Refused("that isn't a Discord invite link")
+            out["discord"] = link
+        if "mascot_name" in data:
+            name = _text(data["mascot_name"], groups.MASCOT_NAME_MAX)
+            if name is None:
+                raise Refused("not understood")
+            out["mascot_name"] = name
+        if "mascot_lines" in data:
+            raw = data["mascot_lines"]
+            if not isinstance(raw, list) or len(raw) > groups.MAX_MASCOT_LINES or not all(isinstance(x, str) for x in raw):
+                raise Refused("not understood")
+            lines = []
+            for x in raw:
+                line = _text(x, groups.MASCOT_LINE_MAX) or ""
+                if line and line not in lines:
+                    lines.append(line)
+            out["mascot_lines"] = lines
+        if "mascot_picture" in data:
+            pic = data["mascot_picture"]
+            if not isinstance(pic, str) or (pic and not PICTURE_NAME_RE.match(pic)):
+                raise Refused("not understood")
+            out["mascot_picture"] = pic
+        return out
 
     async def _talent_update(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         name = _text(data["name"], NAME_MAX) if "name" in data else None
@@ -611,12 +651,16 @@ class PictureCopies:
 
 
 def pictures_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
-    """{picture name: kind} for every picture the snapshot's talents use (kind = the website's word)."""
+    """{picture name: kind} for every picture the snapshot's talents and groups use (kind = the
+    website's word, vtuberhq pictures.KINDS: a group's mascot picture is "mascot")."""
     out: Dict[str, str] = {}
     for t in snap.get("talents", []):
         for kind, field in (("picture", "picture"), ("banner", "banner"), ("schedule", "schedule_picture")):
             if PICTURE_NAME_RE.match(t.get(field) or ""):
                 out[t[field]] = kind
+    for g in snap.get("groups", []):
+        if PICTURE_NAME_RE.match(g.get("mascot_picture") or ""):
+            out[g["mascot_picture"]] = "mascot"
     return out
 
 
@@ -677,7 +721,10 @@ class SiteLink:
             try:
                 await self.applier.apply(e)
                 done.append(e["id"])
-                log.info("Website change %s saved: %s by %s", e["id"], e.get("op"), e.get("by_name") or e.get("by"))
+                data = e.get("data") if isinstance(e.get("data"), dict) else {}
+                why = (f" (hides website change {data['hides']})" if "hides" in data else
+                       f" (shows website change {data['shows']} again)" if "shows" in data else "")
+                log.info("Website change %s saved: %s by %s%s", e["id"], e.get("op"), e.get("by_name") or e.get("by"), why)
             except Refused as why:
                 refused.append({"id": e["id"], "reason": str(why)[:200]})
                 log.info("Website change %s refused (%s): %s", e["id"], e.get("op"), why)

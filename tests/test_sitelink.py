@@ -5,7 +5,7 @@ import json
 import time
 
 from flavrpromo import groups, merch
-from flavrpromo.sitelink import EditApplier, Refused, SiteLink, build_snapshot, signature, site_key
+from flavrpromo.sitelink import EditApplier, Refused, SiteLink, build_snapshot, pictures_in_use, signature, site_key
 from flavrpromo.store import Store
 
 HOME, OTHER = 100000000000000001, 100000000000000002
@@ -361,3 +361,37 @@ async def test_picture_copies_download_and_send_back(tmp_path):
     # an unused copy goes only after a year
     s.set_pictures(mochi, picture="")
     assert copies.tidy({NAME_B}) == 0 and copies.tidy({NAME_B}, now=time.time() + 400 * 86400) == 1
+
+
+# ── the website group page extras (2026-12-03): "Join our Discord" and the mascot ──
+async def test_group_page_extras_from_the_website():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    edit = lambda op, by, **d: {"id": 1, "op": op, "by": str(by), "data": d}      # noqa: E731
+    pic = "ab" * 16 + ".webp"
+    await a.apply(edit("group_update", MANAGER, group="main-0002", discord="https://discord.gg/abc123",
+                       mascot_name="Colette", mascot_lines=["Hello!", "Hello!", "  Bye  "], mascot_picture=pic))
+    with s.as_server(OTHER):
+        g = groups.all_groups()["main"]
+        assert (g["discord"], g["mascot_name"], g["mascot_lines"], g["mascot_picture"]) == \
+            ("https://discord.gg/abc123", "Colette", ["Hello!", "Bye"], pic)
+    # a built-in group starts without them, and a bad value changes nothing at all
+    assert groups.all_groups()["flavr"]["discord"] == "" and groups.all_groups()["flavr"]["mascot_lines"] == []
+    for bad in (dict(discord="https://evil.example/x"), dict(mascot_lines="one line"),
+                dict(mascot_lines=[f"l{n}" for n in range(groups.MAX_MASCOT_LINES + 1)]),
+                dict(mascot_picture="../x.webp"), dict(title="New name", discord="nope")):
+        try:
+            await a.apply(edit("group_update", OWNER, group="flavr", **bad))
+            raise AssertionError(bad)
+        except Refused:
+            pass
+    assert groups.all_groups()["flavr"]["name"] == "FlaVR"
+    # they go out with the next push, and the mascot picture is one the bot keeps a copy of
+    snap = build_snapshot(s)
+    main = next(g for g in snap["groups"] if g["key"] == "main-0002")
+    assert main["discord"] == "https://discord.gg/abc123" and main["mascot_lines"] == ["Hello!", "Bye"]
+    assert next(g for g in snap["groups"] if g["key"] == "flavr")["mascot_picture"] == ""
+    assert pictures_in_use(snap)[pic] == "mascot"
+    # a hide from the website is an ordinary change from a manager
+    await a.apply(edit("talent_update", MANAGER, talent=str(mochi), bio="old bio", hides=7))
+    assert s.person("Mochi")["bio"] == "old bio"
