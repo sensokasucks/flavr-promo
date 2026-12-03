@@ -83,6 +83,7 @@ SKIP_SUFFIXES = ("-wal", "-shm", "-journal", ".importing", ".tmp")
 # it again and ``restore_pending`` (called by flavrpromo/__main__.py BEFORE the database is opened)
 # unpacks the chosen file and leaves what happened in RESTORE_RESULT for the page to show.
 RESTORE_MARK = "restore-pending.json"   # {"file": "<pack-up name in BACKUP_DIR>", "asked_at": unix seconds}
+RESTORE_RUNNING = "restore-running.json"  # the note under this name while the unpack is going on
 RESTORE_RESULT = "restore-result.json"  # {"ok", "file", "at", "counts" | "error", "settings_file", "aside"}
 # files in DATA_DIR that are notes about a restore, never packed (the two above + restored-settings.env)
 SKIP_PREFIXES = ("restore-", "restored-settings")
@@ -386,22 +387,30 @@ def restore_result(data_dir: Path | str) -> Dict[str, Any]:
         return {}
 
 
+def restore_waiting(data_dir: Path | str) -> bool:
+    """True while a restore is asked for or going on (either note is there). With two containers the
+    Data one uses this to stay off the database until the Discord one has unpacked."""
+    return (Path(data_dir) / RESTORE_MARK).is_file() or (Path(data_dir) / RESTORE_RUNNING).is_file()
+
+
 def restore_pending(data_dir: Path | str, out_dir: Path | str, passphrase: str = "") -> Optional[Dict[str, Any]]:
     """Run a restore the Backups page asked for. flavrpromo/__main__.py calls this at start-up BEFORE it
-    opens the database (nothing else may have DATA_DIR's files open). No note = None, nothing happens.
-    Otherwise the note is removed FIRST (a restore that fails must not be tried on every start), the file
-    is checked and unpacked like ``unpack --force`` (what was there moves to DATA_DIR/replaced-<date>/),
-    and the outcome is written to RESTORE_RESULT and returned. A file that fails its check changes
-    nothing: the bot starts on the data it had."""
+    opens the database. No note = None, nothing happens. Otherwise the note is renamed to
+    RESTORE_RUNNING for the length of the unpack (so a restore that fails is not tried on every start,
+    while one cut off by a power loss IS picked up again), the file is checked and unpacked like
+    ``unpack --force`` (what was there moves to DATA_DIR/replaced-<date>/), and the outcome is written to
+    RESTORE_RESULT and returned. A file that fails its check changes nothing: the bot starts on the data
+    it had."""
     data_dir = Path(data_dir)
-    mark = data_dir / RESTORE_MARK
-    if not mark.is_file():
+    mark, running = data_dir / RESTORE_MARK, data_dir / RESTORE_RUNNING
+    if mark.is_file():
+        os.replace(mark, running)
+    if not running.is_file():
         return None
     try:
-        name = safe_name(json.loads(mark.read_text("utf-8")).get("file"))
+        name = safe_name(json.loads(running.read_text("utf-8")).get("file"))
     except (OSError, ValueError, AttributeError):
         name = ""
-    mark.unlink(missing_ok=True)
     result: Dict[str, Any] = {"ok": False, "file": name, "at": time.time()}
     try:
         if not name:
@@ -418,6 +427,7 @@ def restore_pending(data_dir: Path | str, out_dir: Path | str, passphrase: str =
         (data_dir / RESTORE_RESULT).write_text(json.dumps(result), "utf-8")
     except OSError:
         log.warning("Couldn't write %s", RESTORE_RESULT)
+    running.unlink(missing_ok=True)             # last: until now the other container keeps waiting
     return result
 
 

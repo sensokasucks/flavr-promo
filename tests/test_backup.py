@@ -285,9 +285,10 @@ def test_restore_at_start_up_swaps_the_data_and_keeps_the_old(tmp_path):
     s.add_person("Later Person", "friends")             # added after the pack-up: must be gone after
     assert backup.restore_pending(data, tmp_path / "out", "pw") is None      # no note: nothing happens
     backup.ask_restore(data, out.name)
+    assert backup.restore_waiting(data)
     res = backup.restore_pending(data, tmp_path / "out", "pw")
     assert res["ok"] and res["file"] == out.name and res["counts"]["people"] == 2
-    assert not (data / backup.RESTORE_MARK).exists()
+    assert not backup.restore_waiting(data)
     assert backup.restore_result(data)["ok"]
     s2 = Store(data / backup.DB_NAME)
     assert "Later Person" not in [p["name"] for p in s2.people()]
