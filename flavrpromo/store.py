@@ -401,6 +401,14 @@ ADDED_COLUMNS = (
     # and x_feed 1 = show their latest X posts on their page (the talent can switch it off there)
     ("people", "links", "TEXT NOT NULL DEFAULT '[]'"),
     ("people", "x_feed", "INTEGER NOT NULL DEFAULT 1"),
+    # pictures uploaded on the website (2026-12-03, sitelink.py): the names the website gave them
+    # ("<32 hex>.webp"; the website keeps the files, this bot a copy in DATA_DIR/site_pictures) for the
+    # talent's picture, banner and weekly schedule picture, and schedule_until = unix seconds after which
+    # the schedule picture stops showing (the Sunday night after its week). "" / 0 = none.
+    ("people", "picture", "TEXT NOT NULL DEFAULT ''"),
+    ("people", "banner", "TEXT NOT NULL DEFAULT ''"),
+    ("people", "schedule_pic", "TEXT NOT NULL DEFAULT ''"),
+    ("people", "schedule_until", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -1313,6 +1321,18 @@ class Store:
     def set_profile(self, person_id: int, tagline: Optional[str] = None, bio: Optional[str] = None) -> None:
         """people.tagline / people.bio (None = leave as it is)."""
         fields = {k: v for k, v in (("tagline", tagline), ("bio", bio)) if v is not None}
+        if not fields:
+            return
+        with self._lock:
+            self._db.execute(f"UPDATE people SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
+                             (*fields.values(), person_id))
+            self._db.commit()
+
+    PICTURE_COLUMNS = ("picture", "banner", "schedule_pic", "schedule_until")
+
+    def set_pictures(self, person_id: int, **fields: Any) -> None:
+        """The website's picture changes (sitelink.py talent_picture): any of PICTURE_COLUMNS."""
+        fields = {k: v for k, v in fields.items() if k in self.PICTURE_COLUMNS}
         if not fields:
             return
         with self._lock:

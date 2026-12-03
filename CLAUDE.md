@@ -55,5 +55,7 @@ Rules
   calls out (the website never calls home), signs every request with SITE_SYNC_KEY, and checks every
   website change again (owner, the talent's own discord_user, or Manage Server asked of Discord) before
   saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
+  Website pictures: names only in people.picture / banner / schedule_pic; the files' copies in
+  DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

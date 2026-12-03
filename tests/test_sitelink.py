@@ -2,6 +2,7 @@
 before they are saved, and one whole round against a stand-in website. No network, no Discord."""
 
 import json
+import time
 
 from flavrpromo import groups, merch
 from flavrpromo.sitelink import EditApplier, Refused, SiteLink, build_snapshot, signature, site_key
@@ -260,3 +261,103 @@ async def test_talent_page_fields_from_the_website():
         raise AssertionError("a stranger changed it")
     except Refused:
         pass
+
+
+# ── pictures and Discord account links from the website (2026-12-03) ──
+NAME_A, NAME_B = "a" * 32 + ".webp", "b" * 32 + ".webp"
+
+
+async def test_pictures_from_the_website():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    await a.apply({"op": "talent_picture", "by": str(TALENT), "data": {"talent": str(mochi), "kind": "picture", "name": NAME_A}})
+    await a.apply({"op": "talent_picture", "by": str(MANAGER),
+                   "data": {"talent": str(mochi), "kind": "schedule", "name": NAME_B, "until": 1765000000}})
+    t = next(t for t in build_snapshot(s)["talents"] if t["name"] == "Mochi")
+    assert (t["picture"], t["schedule_picture"], t["schedule_until"], t["banner"]) == (NAME_A, NAME_B, 1765000000, "")
+    for bad in ({"kind": "picture", "name": "../x.webp"}, {"kind": "avatar", "name": NAME_A},
+                {"kind": "schedule", "name": NAME_A, "until": "soon"}):
+        try:
+            await a.apply({"op": "talent_picture", "by": str(TALENT), "data": {"talent": str(mochi), **bad}})
+            assert False, bad
+        except Refused:
+            pass
+    try:
+        await a.apply({"op": "talent_picture", "by": str(STRANGER), "data": {"talent": str(mochi), "kind": "picture", "name": ""}})
+        assert False
+    except Refused:
+        pass
+    await a.apply({"op": "talent_picture", "by": str(TALENT), "data": {"talent": str(mochi), "kind": "schedule", "name": ""}})
+    t = next(t for t in build_snapshot(s)["talents"] if t["name"] == "Mochi")
+    assert t["schedule_picture"] == "" and t["schedule_until"] == 0
+
+
+async def test_discord_links_from_the_website():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    new = "200000000000000009"
+    # the talent can't link (or unlink) themselves; a manager of one of their servers can
+    try:
+        await a.apply({"op": "talent_link", "by": str(TALENT), "data": {"talent": str(mochi), "discord_id": ""}})
+        assert False
+    except Refused:
+        pass
+    await a.apply({"op": "talent_link", "by": str(MANAGER), "data": {"talent": str(kuro), "discord_id": new, "via": "invite"}})
+    assert next(p for p in s.everyone() if p["id"] == kuro)["discord_user"] == new
+    # one account, one talent
+    try:
+        await a.apply({"op": "talent_link", "by": str(OWNER), "data": {"talent": str(kuro), "discord_id": str(TALENT)}})
+        assert False
+    except Refused as why:
+        assert "Mochi" in str(why)
+    await a.apply({"op": "talent_link", "by": str(OWNER), "data": {"talent": str(mochi), "discord_id": ""}})
+    assert next(p for p in s.everyone() if p["id"] == mochi)["discord_user"] == ""
+
+
+async def test_picture_copies_download_and_send_back(tmp_path):
+    from flavrpromo.sitelink import PictureCopies
+    s, mochi, kuro = world()
+    s.set_pictures(mochi, picture=NAME_A, banner=NAME_B)
+    copies = PictureCopies(tmp_path / "site_pictures")
+    copies.save(NAME_B, b"RIFF-banner")
+    settings = type("S", (), {"site_url": "https://example.test", "site_sync_key": "k" * 40,
+                              "site_access_id": "id.access", "site_access_secret": "secret",
+                              "site_every": 60, "test_mode": False, "guild_id": HOME})()
+
+    class PicSite(FakeSite):
+        """Has picture A, lost picture B (says so in the push answer)."""
+        def request(self, method, url, data=None, headers=None):
+            path = url.split("example.test", 1)[1]
+            if "/api/sync/picture/" not in path and path != "/api/sync/snapshot":
+                return super().request(method, url, data, headers)
+            assert headers["X-VHQ-Signature"] == signature(self.key, headers["X-VHQ-Time"], method, path, data or b"")
+            site = self
+
+            class Resp:
+                status = 200
+
+                async def read(self):
+                    return b"RIFF-picture-a"
+
+                async def text(self):
+                    if path == "/api/sync/snapshot":
+                        site.pushes.append(json.loads(data))
+                        return json.dumps({"ok": True, "missing_pictures": [NAME_B]})
+                    site.sent_back = (path, data)
+                    return '{"ok": true}'
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+            return Resp()
+
+    site = PicSite("k" * 40, [])
+    link = SiteLink(settings, s, EditApplier(s, OWNER, manages_other_only), http=site, copies=copies)
+    await link.tick()
+    assert copies.path(NAME_A).read_bytes() == b"RIFF-picture-a"
+    assert site.sent_back == (f"/api/sync/picture/{NAME_B}?kind=banner", b"RIFF-banner")
+    # an unused copy goes only after a year
+    s.set_pictures(mochi, picture="")
+    assert copies.tidy({NAME_B}) == 0 and copies.tidy({NAME_B}, now=time.time() + 400 * 86400) == 1
