@@ -796,9 +796,13 @@ def forget_person(store: Store, archive: Any, discord_id: str) -> Dict[str, int]
     later leave them out too: archive.SiteArchive.write ``forgotten``) and clean the old zips
     (``archive.forget``; None = no archive here, only remembered). Called by SiteLink._forget (the
     website's "Delete my sign-in data") and /server forget-archive (flavrpromo/bot.py, the owner, for a
-    removal request). Returns {"zips", "files"} changed."""
+    removal request). Also takes back their yes to community streams on the website
+    (flavrpromo/promo.py PUBLIC_KEY), so a person who asked to be forgotten leaves the group page too.
+    Returns {"zips", "files"} changed."""
     if not SNOWFLAKE_RE.match(discord_id or ""):
         raise ValueError("not a Discord id")
+    from .promo import set_public
+    set_public(store, discord_id, False)
     known = list(store.get("site_forgotten") or [])
     if discord_id not in known:
         store.put("site_forgotten", known + [discord_id])

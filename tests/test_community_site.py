@@ -8,7 +8,7 @@ import time
 import pytest
 
 from flavrpromo.promo import public_ids, set_public
-from flavrpromo.sitelink import EditApplier, Refused, build_snapshot
+from flavrpromo.sitelink import EditApplier, Refused, build_snapshot, forget_person
 
 from test_sitelink import MANAGER, OWNER, STRANGER, TALENT, manages_other_only, world
 
@@ -74,4 +74,11 @@ async def test_only_the_talent_themselves_can_tick_the_box():
     await a.apply(edit(TALENT, talent=str(mochi), on=True))
     assert public_ids(s) == {str(TALENT)}
     await a.apply(edit(TALENT, talent=str(mochi), on=False))
+    assert public_ids(s) == set()
+
+
+def test_delete_my_data_takes_the_yes_back():
+    s, *_ = world()
+    set_public(s, FAN, True)
+    forget_person(s, None, str(FAN))
     assert public_ids(s) == set()
