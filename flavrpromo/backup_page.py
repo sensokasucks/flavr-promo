@@ -17,6 +17,9 @@ Shows
                 Docker starts it again and flavrpromo/__main__.py unpacks before it opens anything
                 (backup.restore_pending). What was there moves to DATA_DIR/replaced-<date>/. The page
                 then shows how it went. A tick box guards the button against a slip.
+  Copy from the live bot   only on the TEST stack (TEST_MODE with LIVE_URL and LINK_KEY, docs/TEST_STACK.md):
+                asks the live stack's /export (flavrpromo/server.py) for a fresh copy of its data, checks
+                it, and restores it here like the Restore button. One way: nothing is sent to the live bot.
   By hand       the unpack command, for when the page can't be reached (docs/BACKUP.md)
 
 It never shows or takes the passphrase: that is only ever the stack setting. A file locked with a
@@ -30,14 +33,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import aiohttp
 from aiohttp import web
 
-from .backup import (OVERDUE_HOURS, UPLOAD_MAX, BackupError, listing, restore_result, safe_name,
+from .backup import (OVERDUE_HOURS, PLAIN, PREFIX, UPLOAD_MAX, BackupError, listing, restore_result, safe_name,
                      upload_name, verify)
 from .panel import _e, frame
 
@@ -126,12 +131,21 @@ def page(backups: Any, saved: str = "") -> str:
              "<p class=help>For a new machine, or to bring back a file you kept elsewhere. The file is opened "
              "and checked before it is kept, then shows up in the list above with its own Restore button. "
              "A locked file needs the same BACKUP_PASSPHRASE in the stack as when it was made.</p></section>")
+    live = ""
+    if getattr(backups, "live_url", "") and getattr(backups, "link_key", ""):
+        live = ("<section><h2>🧪 Copy from the live bot</h2><p>This is the test stack. The button fetches a fresh copy "
+                f"of the live bot's data from <code>{_e(backups.live_url)}</code>, checks it and swaps it in here "
+                "(the test bot restarts, about half a minute). Nothing is sent to the live bot, and the copy "
+                "carries no tokens or keys.</p>"
+                "<form method=post><input type=hidden name=action value=copy>"
+                "<label><input type=checkbox name=sure value=1 required> replace what the test bot has now</label> "
+                "<button>Copy from the live bot</button></form></section>")
     back = ("<section><h2>By hand</h2><p>If this page can't be reached, the same can be done from that PC's "
             "terminal while the bot is stopped; the passphrase is asked for:</p>"
             "<pre>docker run --rm -it -v flavr-promo_flavr-promo-data:/data -v /path/to/backups:/backup \\\n"
             "  flavr-promo:latest python -m flavrpromo.backup unpack --force /backup/flavr-promo-&lt;date&gt;.fpb</pre>"
             "<p class=help>The full moving-day list is in docs/BACKUP.md.</p></section>")
-    return frame("Backups · FlaVR Promo", HEADING, top + files + back, saved, STYLE)
+    return frame("Backups · FlaVR Promo", HEADING, top + live + files + back, saved, STYLE)
 
 
 WAITING = """<!doctype html><meta charset=utf-8><title>Restoring · FlaVR Promo</title>
@@ -173,6 +187,15 @@ def add_routes(app: web.Application, backups: Any) -> None:
             result = await backups.run_once()       # a failure also DMs the owner (Backups.run_once)
             note = (f"Packed up and checked: {result['file']}." if result.get("ok")
                     else f"The backup failed: {result.get('error')}")
+        elif action == "copy":
+            if not form.get("sure"):
+                raise back_with("Nothing was copied: tick the box next to the button first.")
+            try:
+                name = await fetch_live()
+                await asyncio.to_thread(backups.ask_restore, name)
+            except BackupError as e:
+                raise back_with(f"Nothing was copied: {e}")
+            return await restart_for(name)
         elif action == "restore":
             if not form.get("sure"):
                 raise back_with("Nothing was restored: tick the box next to the button first.")
@@ -181,15 +204,47 @@ def add_routes(app: web.Application, backups: Any) -> None:
                 name = await asyncio.to_thread(backups.ask_restore, str(form.get("file") or ""))
             except BackupError as e:
                 raise back_with(f"Nothing was restored: {e}")
-            if backups.restart is None:
-                raise back_with(f"{name} is checked and will be restored the next time the bot starts. Restart it now.")
-
-            async def stop_soon() -> None:
-                await asyncio.sleep(1.0)            # let the waiting page reach the browser first
-                await backups.restart()
-            pending.append(asyncio.create_task(stop_soon(), name="restore-restart"))
-            return web.Response(text=WAITING % _e(name), content_type="text/html")
+            return await restart_for(name)
         raise back_with(note)
+
+    async def restart_for(name: str) -> web.Response:
+        """The restore note for ``name`` is left: stop the bot (Docker starts it again and it unpacks)
+        and show the waiting page."""
+        if backups.restart is None:
+            raise back_with(f"{name} is checked and will be restored the next time the bot starts. Restart it now.")
+
+        async def stop_soon() -> None:
+            await asyncio.sleep(1.0)            # let the waiting page reach the browser first
+            await backups.restart()
+        pending.append(asyncio.create_task(stop_soon(), name="restore-restart"))
+        return web.Response(text=WAITING % _e(name), content_type="text/html")
+
+    async def fetch_live() -> str:
+        """The test stack's "Copy from the live bot": download the live stack's /export into BACKUP_DIR
+        as flavr-promo-live-<date>.tar.gz and return that name. BackupError says what went wrong."""
+        if not (getattr(backups, "live_url", "") and getattr(backups, "link_key", "")):
+            raise BackupError("LIVE_URL and LINK_KEY aren't both set on this stack.")
+        out_dir = Path(backups.out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{PREFIX}live-{time.strftime('%Y-%m-%d-%H%M%S', time.localtime(backups.clock()))}{PLAIN}"
+        tmp = out_dir / f".{name}.uploading"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=600)) as http:
+                async with http.get(backups.live_url + "/export", headers={"X-Promo-Key": backups.link_key}) as r:
+                    if r.status == 404:
+                        raise BackupError("the live bot said no. Check that LINK_KEY is the same on both stacks "
+                                          "and that the live stack is updated.")
+                    if r.status != 200:
+                        raise BackupError(f"the live bot answered with error {r.status}.")
+                    with tmp.open("wb") as f:
+                        async for chunk in r.content.iter_chunked(1024 * 1024):
+                            f.write(chunk)
+            tmp.rename(out_dir / name)
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            raise BackupError(f"couldn't reach the live bot at {backups.live_url} ({type(e).__name__}).") from e
+        finally:
+            tmp.unlink(missing_ok=True)
+        return name
 
     async def download(request: web.Request) -> web.StreamResponse:
         # safe_name: only a pack-up's own name, so nothing outside BACKUP_DIR can be asked for

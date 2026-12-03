@@ -12,6 +12,11 @@ FlaVR Promo's little web server on the home network (port LISTEN_PORT, default 3
                    live mode when Core is off (with the owner's "game"); owner_streams gives its
                    after-stream recap the VOD link. null = no owner is followed (/friend add ... owner:
                    True). Change the shape only together with flavr-bot's promo_link.py.
+  GET /export      a fresh copy of this bot's data for the TEST stack (docs/TEST_STACK.md): a plain
+                   pack-up (flavrpromo/backup.py; never the stack's tokens or keys), made on the spot.
+                   Only with the header "X-Promo-Key: <LINK_KEY>", and only when LINK_KEY is set on this
+                   stack; otherwise 404, as if the page didn't exist. Reading only: nothing here can
+                   change the live bot.
   GET /calendar... the calendar pages, picture, .ics feed and X Article (flavrpromo/web.py)
 
 No password: everything here is public anyway (stream titles and times). Never forward the port on
@@ -24,9 +29,13 @@ sets ``owner_live`` to the watcher's answer and calls ``start`` / ``stop``.
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import json
 import logging
+import tempfile
 import time
+from pathlib import Path
 from typing import Callable, List, Optional
 
 from aiohttp import web
@@ -45,6 +54,10 @@ class Server:
         self.owner_live: Callable[[], Optional[bool]] = lambda: None
         # more pages on the same port: each is called with the aiohttp app (flavrpromo/web.py add_routes)
         self.extra_routes: List[Callable[[web.Application], None]] = []
+        # /export (the test stack's "Copy from the live bot"): LINK_KEY and DATA_DIR, set by
+        # flavrpromo/__main__.py. An empty key keeps the page off.
+        self.link_key = ""
+        self.data_dir = ""
         self._runner: Optional[web.AppRunner] = None
 
     def app(self) -> web.Application:
@@ -52,12 +65,30 @@ class Server:
         app = web.Application(client_max_size=10 * 1024 * 1024)
         app.router.add_get("/health", self._health)
         app.router.add_get("/live.json", self._live)
+        app.router.add_get("/export", self._export)
         for add in self.extra_routes:
             add(app)
         return app
 
     async def _health(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
+
+    async def _export(self, request: web.Request) -> web.StreamResponse:
+        given = request.headers.get("X-Promo-Key", "")
+        if not self.link_key or not self.data_dir or not hmac.compare_digest(given.encode(), self.link_key.encode()):
+            raise web.HTTPNotFound()
+        from .backup import pack            # late: backup.py is only needed for this page
+        with tempfile.TemporaryDirectory(prefix="flavr-export-") as tmp:
+            # no passphrase = a plain archive WITHOUT settings.env: the copy can't carry secrets
+            path = await asyncio.to_thread(pack, self.data_dir, tmp, "")
+            resp = web.StreamResponse(headers={"Content-Type": "application/gzip",
+                                               "Content-Disposition": f'attachment; filename="{path.name}"'})
+            await resp.prepare(request)
+            with Path(path).open("rb") as f:
+                while chunk := f.read(1024 * 1024):
+                    await resp.write(chunk)
+            await resp.write_eof()
+            return resp
 
     async def _live(self, request: web.Request) -> web.Response:
         owners = {p["id"] for p in self.store.people() if p.get("is_owner")}

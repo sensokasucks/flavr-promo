@@ -219,3 +219,158 @@ async def test_owner_dms_are_for_the_home_server_only():
 
 async def _put(box, item):
     box.append(item)
+
+
+# ── the test stack (TEST_MODE, docs/TEST_STACK.md) ───────────────────────
+
+def test_rehome_moves_the_copied_data_to_the_test_server():
+    s = Store(":memory:", home_server=HOME)
+    a = s.add_person("Mochi", "flavr")
+    s.put("live_channel.flavr", "11")
+    assert s.rehome(HOME) is False and s.rehome(0) is False
+    assert s.rehome(OTHER) is True and s.server == OTHER
+    assert [(p["id"], p["grp"]) for p in s.people()] == [(a, "flavr")] and s.get("live_channel.flavr") == "11"
+    assert [r["id"] for r in s.servers()] == [OTHER] and s.get("home_server") == OTHER
+
+
+async def test_test_mode_keeps_posts_in_the_test_server():
+    s = config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "GUILD_ID": str(HOME), "TEST_MODE": "1", "TEST_CHANNEL": "55"})
+    assert config.problems(config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "TEST_MODE": "1"}))   # needs GUILD_ID
+    store = Store(":memory:", home_server=HOME)
+    groups.init(store)
+    bot = PromoBot(s, store, Pinger(store, None), Watcher(store, {}, {}))
+    mine = types.SimpleNamespace(id=55, guild=types.SimpleNamespace(id=HOME))
+    also_mine = types.SimpleNamespace(id=56, guild=types.SimpleNamespace(id=HOME))
+    live = types.SimpleNamespace(id=11, guild=types.SimpleNamespace(id=OTHER))       # the live server's channel
+    known = {55: mine, 56: also_mine, 11: live}
+    discord.Client.get_channel, saved = (lambda self, cid, /: known.get(int(cid))), discord.Client.get_channel
+    try:
+        assert bot.get_channel(56) is also_mine          # a channel of the test server: itself
+        assert bot.get_channel(11) is mine               # the live server's channel: the test channel instead
+        assert bot.get_channel(999) is mine              # a channel the test bot can't see at all: the same
+        bot.settings.test_channel = 0
+        assert bot.get_channel(11) is None               # no TEST_CHANNEL: nothing is posted
+        bot.settings.test_mode = False
+        assert bot.get_channel(11) is live               # the live stack: discord.py's own answer
+    finally:
+        discord.Client.get_channel = saved
+    assert "test" in [c.name for c in bot.tree.get_commands()]          # /test replay exists only here
+    # talents never get DMs from the test stack: a share for someone else goes to the owner
+    bot.settings.test_mode = True
+    asked = []
+    bot.get_user = lambda uid: asked.append(uid) or types.SimpleNamespace(send=lambda *a, **k: _put([], a))
+    await bot.dm_share(["hi"], user_id=4242)
+    assert asked == [1]
+    await bot.close()
+
+
+async def test_live_stack_export_and_the_test_stacks_copy(tmp_path):
+    """The live stack hands a plain copy to whoever has LINK_KEY; the test stack's Backups page
+    fetches it, and after the restart the data is there."""
+    from aiohttp import web
+    from aiohttp.test_utils import TestClient, TestServer
+    from flavrpromo import backup, backup_page
+    from flavrpromo.backup import Backups
+    from flavrpromo.server import Server
+    live = Store(tmp_path / "live" / backup.DB_NAME, home_server=HOME)
+    live.add_person("Mochi", "flavr")
+    srv = Server(live)
+    srv.data_dir = str(tmp_path / "live")
+    async with TestClient(TestServer(srv.app())) as live_client:
+        assert (await live_client.get("/export")).status == 404                 # LINK_KEY not set: the page is off
+        srv.link_key = "s3cret-word"
+        assert (await live_client.get("/export", headers={"X-Promo-Key": "wrong"})).status == 404
+        r = await live_client.get("/export", headers={"X-Promo-Key": "s3cret-word"})
+        body = await r.read()
+        assert r.status == 200 and body[:2] == b"\x1f\x8b" and b"DISCORD_TOKEN" not in body
+        # the test stack
+        test_data = tmp_path / "test"
+        mine = Store(test_data / backup.DB_NAME, home_server=OTHER)
+        b = Backups(mine, test_data, tmp_path / "test-backups", "")
+        assert "Copy from the live bot" not in backup_page.page(b)              # only with LIVE_URL + LINK_KEY
+        b.live_url, b.link_key = str(live_client.make_url("")).rstrip("/"), "s3cret-word"
+        assert "Copy from the live bot" in backup_page.page(b)
+        stopped = []
+
+        async def restart():
+            stopped.append(True)
+        b.restart = restart
+        app = web.Application()
+        backup_page.add_routes(app, b)
+        async with TestClient(TestServer(app)) as client:
+            html = await (await client.post("/settings/backup", data={"action": "copy"})).text()
+            assert "tick the box" in html
+            b.link_key = "not-the-key"
+            html = await (await client.post("/settings/backup", data={"action": "copy", "sure": "1"})).text()
+            assert "said no" in html and not backup.restore_waiting(test_data)
+            b.link_key = "s3cret-word"
+            html = await (await client.post("/settings/backup", data={"action": "copy", "sure": "1"})).text()
+            assert "Restoring" in html and backup.restore_waiting(test_data)
+            await asyncio.sleep(1.2)
+            assert stopped == [True]
+    # the next start: unpack, then the test server takes the copied data over
+    res = backup.restore_pending(test_data, tmp_path / "test-backups", "")
+    assert res["ok"] and res["counts"]["people"] == 1
+    again = Store(test_data / backup.DB_NAME, home_server=OTHER)
+    assert again.server == HOME and again.people(server=OTHER) == []
+    assert again.rehome(OTHER) and [p["name"] for p in again.people()] == ["Mochi"]
+
+
+async def test_replay_posts_edits_and_ends_a_stand_in_stream():
+    s = config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1", "GUILD_ID": str(HOME), "TEST_MODE": "1", "TEST_CHANNEL": "55"})
+    store = Store(":memory:", home_server=HOME)
+    groups.init(store)
+    bot = PromoBot(s, store, Pinger(store, None), Watcher(store, {}, {}))
+    chan = Channel(55)
+    bot.get_channel = lambda cid: chan
+    a = store.add_person("Mochi", "flavr")
+    store.put("live_channel.flavr", "11")                    # the live server's channel id, as copied
+    old = store.start_session(a, 1000.0, title="Valheim night", url="https://twitch.tv/mochi", platforms=["twitch"],
+                              links={"twitch": "https://twitch.tv/mochi"})
+    store.update_session(old, ended_at=4600.0, post_channel="11", post_message="999")
+    test = next(c for c in bot.tree.get_commands() if c.name == "test")
+    replay = next(c for c in test.commands if c.name == "replay")
+    inter = Inter(HOME, 1, "test replay", name="Mochi")
+    said = []
+    inter.followup = types.SimpleNamespace(send=lambda text, **k: _put(said, text))
+    await replay.callback(inter, "Mochi", 0)
+    assert len(chan.sent) == 1 and len(chan.edits) == 2 and chan.edits[-1]["embed"].title == "Mochi was live"
+    assert said == ["Replay done."]
+    # the stand-in stream is gone again and the real one is untouched
+    assert store.last_session(a)["id"] == old and store.session(old)["post_message"] == "999"
+    await bot.close()
+
+
+async def test_each_served_server_gets_its_own_calendar_loop():
+    bot, store, _, _ = make_bot()
+    ran = []
+
+    class Poster:
+        def __init__(self):
+            self.made_as = store.current
+
+        async def run(self):
+            ran.append(store.current)       # the loop's task inherited the server it was started for
+
+        def poke(self):
+            pass
+    home = Poster()
+    bot.calendar = home
+    bot.poster_factory = Poster
+    synced = []
+    bot.tree.copy_global_to = lambda guild: None
+
+    async def sync(guild=None):
+        synced.append(guild.id)
+    bot.tree.sync = sync
+    bot.ready_event.set()
+    await bot.adopt(types.SimpleNamespace(id=OTHER, name="Art Pals HQ", owner_id=9))
+    await asyncio.sleep(0.01)
+    assert synced == [OTHER] and ran == [OTHER] and bot._posters[OTHER].made_as == OTHER
+    assert store.server_row(OTHER)["name"] == "Art Pals HQ" and bot.serves(OTHER) and bot.serves(HOME)
+    assert bot.calendar is home
+    with store.as_server(OTHER):
+        assert bot.calendar is bot._posters[OTHER]
+    bot.drop(OTHER)
+    assert not bot.serves(OTHER) and OTHER not in bot._posters
+    await bot.close()

@@ -85,6 +85,13 @@ Port 3871 is for the home network only. Never forward it on your router.
 `flavr-promo` is the Discord bot and the pages, so either can be restarted without the other going
 down ([docs/PORTAINER.md](docs/PORTAINER.md), "Two containers").
 
+**Several Discord servers.** One bot can serve your own server and others next to it, each with its
+own follows, groups, channels and calendars, while every streamer is checked only once
+([docs/SERVERS.md](docs/SERVERS.md)). Only you can add a server (`/server allow`).
+
+**A test stack.** A second copy with its own bot, for trying a branch on a copy of the live data
+without touching the live bot ([docs/TEST_STACK.md](docs/TEST_STACK.md)).
+
 **Backups.** Every night the bot packs its data into one dated file, checks it and DMs you if that
 failed (Bot → Backups on the settings pages). Set `BACKUP_PASSPHRASE` and `BACKUP_FOLDER`;
 [docs/BACKUP.md](docs/BACKUP.md) also has the steps for moving to another machine.

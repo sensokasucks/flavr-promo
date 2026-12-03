@@ -93,6 +93,14 @@ class Settings:
     backup_passphrase: str = ""         # locks the files and lets them hold these settings; "" = plain, no settings inside
     backup_hour: int = 4                # hour of the night (TZ, 0-23) the backup runs
     backup_keep: int = 14               # how many backups stay in BACKUP_DIR (older ones are removed)
+    # The test stack (docs/TEST_STACK.md): a second copy of the whole stack, with its own Discord
+    # application, for trying a branch on real data without touching the live bot.
+    link_key: str = ""                  # LINK_KEY: shared by the live and the test stack; lets the test one ask the
+                                        # live one for a copy of its data. "" = the live stack hands nothing out
+    test_mode: bool = False             # TEST_MODE: this is the test stack (posts only in its own server, checks off)
+    test_channel: int = 0               # TEST_CHANNEL: the channel in the test server every post lands in
+    test_checks: bool = False           # TEST_CHECKS: let the test stack run its own platform checks too
+    live_url: str = ""                  # LIVE_URL: the live stack's pages, e.g. http://127.0.0.1:3871
     # One-time move of FlaVR Bot's calendar data (flavrpromo/import_old.py): the folder holding FlaVR
     # Bot's flavr_bot.db, mounted read-only. Used only while this bot has no database of its own yet.
     import_dir: str = "/import"
@@ -140,6 +148,11 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         backup_passphrase=str(env.get("BACKUP_PASSPHRASE", "") or ""),     # not stripped: spaces can be part of it
         backup_hour=_int(env, "BACKUP_HOUR", 4) % 24,
         backup_keep=max(1, _int(env, "BACKUP_KEEP", 14)),
+        link_key=g("LINK_KEY"),
+        test_mode=_bool(env, "TEST_MODE", False),
+        test_channel=_int(env, "TEST_CHANNEL", 0),
+        test_checks=_bool(env, "TEST_CHECKS", False),
+        live_url=g("LIVE_URL").rstrip("/"),
         import_dir=g("IMPORT_DIR", "/import"),
     )
 
@@ -157,6 +170,7 @@ ENV_NAMES = (
     "KOBOLD_URL", "KOBOLD_KEY", "CALENDAR_PREVIEW_HOUR", "CHROMIUM_PATH",
     "PROMO_WEEKLY_LIMIT", "PROMO_WAIT_HOURS",
     "BACKUP_PASSPHRASE", "BACKUP_HOUR", "BACKUP_KEEP",
+    "LINK_KEY", "TEST_MODE", "TEST_CHANNEL", "TEST_CHECKS", "LIVE_URL",
 )
 
 
@@ -167,6 +181,9 @@ def problems(s: Settings) -> list[str]:
         return out                  # the Data container never talks to Discord
     if not s.discord_token:
         out.append("DISCORD_TOKEN is empty: paste the bot token from the Discord developer portal.")
+    if s.test_mode and not s.guild_id:
+        out.append("TEST_MODE is on but GUILD_ID is empty: put your test server's id in GUILD_ID, so the test "
+                   "bot knows the one server it may post in.")
     if not s.owner_id:
         out.append("OWNER_ID is empty: your own Discord user id (Discord → Settings → Advanced → "
                    "Developer Mode, then right-click your name → Copy User ID).")

@@ -27,6 +27,15 @@ Rules
   which group, hidden or not. Read `grp` / `hidden` only from the rows `Store` returns (never from the
   old people columns, which are kept filled for the home server so a roll-back still works). New
   reading code takes a `server` argument (None = the home server, GUILD_ID).
+- Many servers (2026-12-03, docs/SERVERS.md): a `Store` call without `server` means the CURRENT server
+  (`store.as_server(id)`, home by default). kv keys are per server unless listed in `store.SHARED_KEYS`:
+  a new key about a streamer or the whole bot goes there. Code that DMs the owner or uses a home-only
+  thing (talent channels, hosts, collabs, community calendar) checks `store.is_home()`; a new home-only
+  command goes in `bot.HOME_ONLY`, one that changes a streamer's shared facts in `bot.SHARED_FACTS`.
+  Data-side code uses `store.everyone()`, never `people()`.
+- Test stack (docs/TEST_STACK.md, `TEST_MODE`): every channel look-up goes through
+  `PromoBot.get_channel`, which is what keeps a copy of live data from posting in live servers. Don't
+  fetch channels any other way (`fetch_channel`, stored webhook URLs).
 - Two containers (2026-12-03, `flavrpromo/link.py`, `PROMO_ROLE` data / discord / all): the watcher
   half must never touch Discord and the Discord half must never run timed platform checks. What the
   watcher tells the bot goes through the `outbox` table, what the bot asks of the watcher through

@@ -1,0 +1,49 @@
+# One bot, several Discord servers
+
+The bot has a HOME server (`GUILD_ID`, yours) and can serve other servers next to it. Every streamer
+is on one master list and is checked once, however many servers follow them. Each server has its own
+follows, groups, channels, calendar boards and settings.
+
+Without `GUILD_ID` nothing here applies: the bot keeps one list for wherever it is, as before.
+
+## Adding a server (only you can)
+
+1. In the Discord developer portal, keep **Public Bot off**, so nobody else can invite the bot.
+2. In your own server: `/server allow server:<that server's id>` (right-click the server icon → Copy
+   Server ID, with Developer Mode on).
+3. Add the bot to that server with your invite link. It sets itself up and DMs you.
+
+A server that isn't on the allow list is left at once, and you get a DM saying who tried.
+`/server list` shows home, the servers being served and any the bot sits in without being allowed.
+`/server remove server:<id>` makes the bot leave and forget that server's follows and settings;
+streamers only that server followed are no longer checked.
+
+## What a server's managers can do there
+
+People with **Manage Server** in that server use the same commands as you do at home, for their own
+server only:
+
+- `/setup live-channel`, `/setup calendar-channel`, `/setup day-posts`, `/setup review-times`
+- `/friend add`, `/friend import`, `/friend remove`, `/friend hide`, `/friend group`, `/friend list`
+- `/group add | edit | remove | list` (they start with one group named after their server, and Friends)
+- `/calendar view | post | focus | refresh`, `/live`, `/schedule`
+
+`/friend add` with a channel someone already follows finds that streamer on the master list and
+follows them there too, so nobody is checked twice.
+
+## What stays yours
+
+- **A streamer's shared details** (their channels, main platform, X handle, games, sign-off lines,
+  weekly times): once two servers follow someone, only you can change them. A server that is the only
+  one following someone can still edit them.
+- **Home-only for now:** DMs to the owner (`/pings`, calendar share text), `/status`, the hosts
+  (`/host`), collabs (`/collab`), talent channels (`/talent`, `/me`), the community calendar, the
+  settings pages on port 3871, and the YouTube deep check.
+- Times (review days, the Sunday preview) follow the bot's `TZ` in every server.
+
+## How it works inside
+
+`flavrpromo/store.py` explains "which server a call means": code runs "as" a server
+(`store.as_server(id)`), and then people, streams, settings and post ids are that server's. The bot
+sets it per slash command (`PromoBot.gate`), per go-live card (`PromoBot._each_server`) and per
+calendar loop (`PromoBot.adopt`). The watcher never does: it works on the master list.

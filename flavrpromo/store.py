@@ -463,6 +463,26 @@ class Store:
         self._db.commit()
         return home
 
+    def rehome(self, new_home: int) -> bool:
+        """Make ``new_home`` the home server, moving everything the old home followed to it. ONLY for the
+        test stack (flavrpromo/__main__.py, TEST_MODE): a copy of the live bot's data arrives with the
+        live server as home, and the test bot lives in a different server. The old home's kv settings
+        are already the unprefixed ones, so they simply become the new home's. False = nothing to do."""
+        new_home = int(new_home or 0)
+        if not new_home or new_home == self.server:
+            return False
+        with self._lock:
+            old = self.server
+            self._db.execute("DELETE FROM follows WHERE server_id=?", (new_home,))
+            self._db.execute("UPDATE follows SET server_id=? WHERE server_id=?", (new_home, old))
+            self._db.execute("DELETE FROM servers WHERE id IN (?, ?)", (old, new_home))
+            self._db.execute("INSERT INTO servers(id, name, added_at) VALUES(?, '', ?)", (new_home, time.time()))
+            self._db.execute("INSERT INTO kv(key, value) VALUES('home_server', ?) "
+                             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(new_home),))
+            self._db.commit()
+            self.server = new_home
+        return True
+
     def _adopt_unfollowed(self) -> int:
         """Anyone no server follows gets followed by the home server, with the group / hidden flag from
         the old people columns. That is the one-time move of an older database (everyone, on the first
@@ -875,6 +895,14 @@ class Store:
         with self._lock:
             self._db.execute(f"UPDATE sessions SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                              (*fields.values(), sid))
+            self._db.commit()
+
+    def delete_session(self, sid: int) -> None:
+        """Remove one stream's row (and, through the tables' own links, other servers' post records).
+        Only the test stack's /test replay uses this, for the stand-in stream it makes."""
+        with self._lock:
+            self._db.execute("DELETE FROM segments WHERE session_id=?", (sid,))
+            self._db.execute("DELETE FROM sessions WHERE id=?", (sid,))
             self._db.commit()
 
     def session(self, sid: int) -> Optional[Dict[str, Any]]:

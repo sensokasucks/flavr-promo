@@ -273,6 +273,20 @@ class PromoBot(discord.Client):
         self.ready_event = asyncio.Event()
         self._register()
 
+    # ── the test stack (TEST_MODE, docs/TEST_STACK.md) ─────────────────
+    def get_channel(self, id: int, /) -> Any:       # noqa: A002 (discord.py's own argument name)
+        """Every channel look-up of the bot goes through here. On the TEST stack the data is a copy of
+        the live bot's, so its channel ids belong to servers the test bot must never post in: any
+        channel that isn't in the test server (GUILD_ID) becomes TEST_CHANNEL, or nothing when that
+        isn't set. On the live stack this is discord.py's own look-up, unchanged."""
+        channel = super().get_channel(id)
+        if not self.settings.test_mode:
+            return channel
+        guild = getattr(channel, "guild", None)
+        if channel is not None and guild is not None and guild.id == self.settings.guild_id:
+            return channel
+        return super().get_channel(self.settings.test_channel) if self.settings.test_channel else None
+
     # ── many servers ───────────────────────────────────────────────────
     @property
     def calendar(self) -> Any:
@@ -356,6 +370,8 @@ class PromoBot(discord.Client):
         neither home nor allowed is left alone and reported to the owner once (kv "pending_servers")."""
         if not self.store.server:
             return                          # no GUILD_ID: the old one-list-for-everything behaviour
+        if self.settings.test_mode:
+            return                          # the test stack serves its one test server and nothing else
         allowed, told = set(self.allowed()), set(self.store.get("pending_servers") or [])
         for guild in self.guilds:
             if guild.id == self.store.server:
@@ -378,7 +394,7 @@ class PromoBot(discord.Client):
         if not self.store.server or guild.id == self.store.server:
             return
         try:
-            if guild.id in self.allowed():
+            if guild.id in self.allowed() and not self.settings.test_mode:
                 await self.adopt(guild)
                 await self.dm_owner(f"I joined **{guild.name}** and it is set up. Its managers can now use "
                                     "/setup live-channel, /setup calendar-channel and /friend add there.")
@@ -471,6 +487,8 @@ class PromoBot(discord.Client):
         ``user_id``: who gets it (a talent's own share, flavrpromo/talent.py); 0 = the owner."""
         if not self.store.is_home() and not user_id:
             return
+        if self.settings.test_mode:
+            user_id = 0                     # the test stack DMs nobody but the owner (copied data names real talents)
         uid = int(user_id or self.settings.owner_id)
         user = self.get_user(uid) or await self.fetch_user(uid)
         for i, text in enumerate(messages):
@@ -1996,5 +2014,47 @@ class PromoBot(discord.Client):
             await inter.response.send_message("\n".join(lines)[:1900] or "Only the home server.", ephemeral=True)
 
         tree.add_command(server_cmd)
+
+        # ── /test: only on the test stack (TEST_MODE, docs/TEST_STACK.md) ──
+        if bot.settings.test_mode:
+            test_cmd = app_commands.Group(name="test", description="Test stack tools (bot owner only)")
+
+            @test_cmd.command(name="replay", description="Run someone's last stream through the bot again: card, edit, was-live")
+            @app_commands.autocomplete(name=person_auto)
+            @app_commands.describe(name="Who (from the copied list)", wait="Seconds between the three steps (default 5)")
+            async def test_replay(inter: discord.Interaction, name: str, wait: app_commands.Range[int, 0, 120] = 5):
+                if not await owner_only(inter):
+                    return
+                person = bot.store.person(name)
+                last = bot.store.last_session(person["id"]) if person else None
+                if not last:
+                    await inter.response.send_message(f"No stream of {name} in the copied data.", ephemeral=True)
+                    return
+                await inter.response.send_message(f"Replaying {person['name']}'s stream from <t:{int(last['started_at'])}:f> "
+                                                  "in the test channel: go-live card, an edit, then the was-live card.",
+                                                  ephemeral=True)
+                # a fresh stream row so the real one (and its post ids from the live server) stays as copied
+                links = json.loads(last.get("links") or "{}") if isinstance(last.get("links"), str) else (last.get("links") or {})
+                plats = json.loads(last.get("platforms") or "[]") if isinstance(last.get("platforms"), str) else (last.get("platforms") or [])
+                now = time.time()
+                length_s = float(last.get("ended_at") or now) - float(last["started_at"])
+                sid = bot.store.start_session(person["id"], now - length_s, title=last.get("title") or "", url=last.get("url") or "",
+                                              game=last.get("game") or "", platforms=plats, links=links, source="test")
+                live_on = {p: {"title": last.get("title") or "", "url": links.get(p) or last.get("url") or "",
+                               "game": last.get("game") or ""} for p in (plats or ["twitch"])}
+                try:
+                    ch, msg = await bot.post_start(person, bot.store.session(sid), live_on)
+                    bot.store.update_session(sid, post_channel=ch, post_message=msg)
+                    await asyncio.sleep(wait)
+                    await bot.post_change(person, bot.store.session(sid), live_on)
+                    await asyncio.sleep(wait)
+                    bot.store.update_session(sid, ended_at=now, vod_url=last.get("vod_url") or "")
+                    await bot.post_end(person, bot.store.session(sid))
+                    await inter.followup.send("Replay done." if msg else "Nothing was posted: set TEST_CHANNEL, or "
+                                              "/setup live-channel for that person's group.", ephemeral=True)
+                finally:
+                    bot.store.delete_session(sid)       # the replay never stays in the calendar or the reviews
+
+            tree.add_command(test_cmd)
 
         promo.register(tree, bot, managers_only)    # community calendar: message menu + /community (flavrpromo/promo.py)
