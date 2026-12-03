@@ -104,7 +104,7 @@ from . import collabs, gameinfo, games, host_cards, host_picker, host_webhooks, 
 from .pings import KINDS, Pinger, length
 from .share import X_STYLES
 from . import groups
-from .store import PLATFORMS, Store
+from .store import CURRENT_SERVER, POST_FIELDS, PLATFORMS, Store
 from .watcher import Watcher, main_platform
 
 log = logging.getLogger("flavrpromo.bot")
@@ -218,6 +218,29 @@ def parse_import(text: str) -> List[Tuple[str, str, str, str]]:
     return out
 
 
+# ── many servers (2026-12-03) ────────────────────────────────────────────
+# The bot serves its HOME server (GUILD_ID) and any server on the allow list (kv "allowed_servers",
+# /server allow). In another server a command runs "as" that server (flavrpromo/store.py as_server), so
+# it sees that server's follows, groups, channels and settings. What other servers do NOT get yet:
+# commands that DM the owner or belong to the home server's extras.
+HOME_ONLY = ("status", "pings", "collab", "host", "talent", "me", "community", "server",
+             "Add to community calendar", "Remove from community calendar",
+             "setup youtube-check", "setup share-style", "calendar share")
+# commands that change facts about a streamer that every server following them shares (their channels,
+# main platform, X handle, games, sign-off lines, weekly times). In another server they only work while
+# that server is the only one following the person; otherwise the bot's owner has to do it.
+SHARED_FACTS = ("friend edit", "friend drop", "friend main", "friend x", "friend game", "friend signoff add",
+                "friend signoff remove", "friend schedule", "friend unschedule")
+
+
+class ServerTree(app_commands.CommandTree):
+    """The command tree with one extra step before every command: ``PromoBot.gate`` works out which
+    server the command is for and whether it may run there."""
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        return await self.client.gate(interaction)
+
+
 class PromoBot(discord.Client):
     """FlaVR Promo's Discord client. Made once by flavrpromo/__main__.py.
 
@@ -230,9 +253,17 @@ class PromoBot(discord.Client):
         self.store = store
         self.pinger = pinger
         self.watcher = watcher
-        self.tree = app_commands.CommandTree(self)
-        # the weekly calendar (flavrpromo/calendar_post.py); set by flavrpromo/__main__.py
-        self.calendar: Any = None
+        self.tree = ServerTree(self)
+        # other servers this bot serves right now (allowed AND the bot is in them); home is never in here
+        self._served: set = set()
+        # one calendar poster per other server (the home one is ``calendar``), made by ``poster_factory``
+        # (set by flavrpromo/__main__.py) and each running its own loop "as" its server
+        self.poster_factory: Optional[Any] = None
+        self._posters: Dict[int, Any] = {}
+        self._poster_tasks: Dict[int, asyncio.Task] = {}
+        self._calendar: Any = None
+        # the weekly calendar (flavrpromo/calendar_post.py): ``calendar`` (a property below) is the HOME
+        # server's poster, set by flavrpromo/__main__.py, or the current other server's own
         # the community calendar (flavrpromo/promo.py Promo); set by flavrpromo/__main__.py
         self.promo: Any = None
         self.game_info: Any = None          # flavrpromo/gameinfo.py GameInfo (IGDB; needs the Twitch keys)
@@ -242,15 +273,211 @@ class PromoBot(discord.Client):
         self.ready_event = asyncio.Event()
         self._register()
 
+    # ── the test stack (TEST_MODE, docs/TEST_STACK.md) ─────────────────
+    def get_channel(self, id: int, /) -> Any:       # noqa: A002 (discord.py's own argument name)
+        """Every channel look-up of the bot goes through here. On the TEST stack the data is a copy of
+        the live bot's, so its channel ids belong to servers the test bot must never post in: any
+        channel that isn't in the test server (GUILD_ID) becomes TEST_CHANNEL, or nothing when that
+        isn't set. On the live stack this is discord.py's own look-up, unchanged."""
+        channel = super().get_channel(id)
+        if not self.settings.test_mode:
+            return channel
+        guild = getattr(channel, "guild", None)
+        if channel is not None and guild is not None and guild.id == self.settings.guild_id:
+            return channel
+        return super().get_channel(self.settings.test_channel) if self.settings.test_channel else None
+
+    # ── many servers ───────────────────────────────────────────────────
+    @property
+    def calendar(self) -> Any:
+        """The calendar poster of the current server (flavrpromo/store.py as_server): home's unless a
+        command or a card is being handled for another served server."""
+        return self._posters.get(self.store.current, self._calendar)
+
+    @calendar.setter
+    def calendar(self, poster: Any) -> None:
+        self._calendar = poster
+
+    def allowed(self) -> List[int]:
+        """The allow list (kv "allowed_servers", /server allow): servers besides home the bot may serve."""
+        return [int(x) for x in self.store.get("allowed_servers") or []]
+
+    def serves(self, guild_id: Optional[int]) -> bool:
+        return bool(guild_id) and (guild_id == self.store.server or guild_id in self._served)
+
+    async def gate(self, inter: discord.Interaction) -> bool:
+        """Before every command (ServerTree): pick the server it runs as, and refuse what that server
+        may not do. A bot without GUILD_ID, the home server and DMs behave exactly as before."""
+        gid, home = inter.guild_id or 0, self.store.server
+        if not home or not gid or gid == home:
+            return True
+        typing = inter.type == discord.InteractionType.autocomplete      # suggestions: never answer with text
+        if gid not in self._served:
+            if not typing:
+                await inter.response.send_message("This server isn't set up for this bot yet. Its owner has to allow it first.",
+                                                  ephemeral=True)
+            return False
+        CURRENT_SERVER.set(gid)             # this command's own task: everything it calls now means this server
+        if typing or self.is_owner_id(inter.user):
+            return True
+        cmd = inter.command.qualified_name if inter.command else ""
+        if cmd.startswith(HOME_ONLY):
+            await inter.response.send_message("That one isn't available on this server yet.", ephemeral=True)
+            return False
+        if cmd.startswith(SHARED_FACTS):
+            person = self.store.person(str(getattr(inter.namespace, "name", "") or ""))
+            if person and len(self.store.followers(person["id"])) > 1:
+                await inter.response.send_message(
+                    f"{person['name']} is followed by another server too, so their channels and details are shared. "
+                    "Ask the bot's owner to change them.", ephemeral=True)
+                return False
+        return True
+
+    async def adopt(self, guild: Any) -> None:
+        """Start serving an allowed server the bot is in: remember it, give it the slash commands (a
+        server's own copy shows up at once) and start its calendar loop. Safe to call again."""
+        self.store.server_add(guild.id, getattr(guild, "name", "") or "", str(getattr(guild, "owner_id", "") or ""))
+        self._served.add(guild.id)
+        try:
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+        except discord.HTTPException as e:
+            log.warning("couldn't give %s its slash commands: %s", guild.id, e)
+        self._start_poster(guild.id)
+
+    def _start_poster(self, sid: int) -> None:
+        if sid in self._posters or self.poster_factory is None:
+            return
+        with self.store.as_server(sid):         # the task below inherits this, so its whole loop means ``sid``
+            poster = self.poster_factory()
+            self._posters[sid] = poster
+
+            async def run() -> None:
+                await self.ready_event.wait()
+                await poster.run()
+            self._poster_tasks[sid] = asyncio.create_task(run(), name=f"calendar-{sid}")
+
+    def drop(self, guild_id: int) -> None:
+        """Stop serving a server (the bot left it, or /server remove). Its data stays until /server remove."""
+        self._served.discard(guild_id)
+        self._posters.pop(guild_id, None)
+        task = self._poster_tasks.pop(guild_id, None)
+        if task:
+            task.cancel()
+
+    async def sweep_servers(self) -> None:
+        """At start-up (on_ready): serve every allowed server the bot is in. A server it is in that is
+        neither home nor allowed is left alone and reported to the owner once (kv "pending_servers")."""
+        if not self.store.server:
+            return                          # no GUILD_ID: the old one-list-for-everything behaviour
+        if self.settings.test_mode:
+            return                          # the test stack serves its one test server and nothing else
+        allowed, told = set(self.allowed()), set(self.store.get("pending_servers") or [])
+        for guild in self.guilds:
+            if guild.id == self.store.server:
+                self.store.server_add(guild.id, guild.name, str(guild.owner_id or ""))
+            elif guild.id in allowed:
+                await self.adopt(guild)
+            elif guild.id not in told:
+                told.add(guild.id)
+                self.store.put("pending_servers", sorted(told))
+                try:
+                    await self.dm_owner(f"I'm in the server **{guild.name}** (`{guild.id}`), which isn't on my allow list, "
+                                        f"so I do nothing there. `/server allow {guild.id}` sets it up; "
+                                        f"`/server remove {guild.id}` makes me leave.")
+                except discord.HTTPException:
+                    pass
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        """Someone added the bot to a server. Only servers on the allow list are served; any other one
+        is left at once and the owner is told (only the owner adds this bot to servers)."""
+        if not self.store.server or guild.id == self.store.server:
+            return
+        try:
+            if guild.id in self.allowed() and not self.settings.test_mode:
+                await self.adopt(guild)
+                await self.dm_owner(f"I joined **{guild.name}** and it is set up. Its managers can now use "
+                                    "/setup live-channel, /setup calendar-channel and /friend add there.")
+            else:
+                await guild.leave()
+                await self.dm_owner(f"Someone added me to **{guild.name}** (`{guild.id}`), which isn't on my allow list, "
+                                    f"so I left. To serve it: `/server allow {guild.id}`, then add me again.")
+        except discord.HTTPException as e:
+            log.warning("joining %s: %s", guild.id, e)
+
+    async def on_guild_remove(self, guild: discord.Guild) -> None:
+        self.drop(guild.id)
+
+    def _servers_for(self, person_id: Any) -> List[int]:
+        """The served servers that follow this person, home first: one go-live card each."""
+        return [int(r["server_id"]) for r in self.store.followers(int(person_id or 0))
+                if r["server_id"] == self.store.server or r["server_id"] in self._served]
+
+    async def _each_server(self, person: Dict[str, Any], session: Dict[str, Any], what: str, job: Any) -> Tuple[str, str]:
+        """Run ``job(person, session)`` once per served server following ``person``, each "as" that
+        server: the person carries that server's group, the stream that server's own post ids and
+        host. One server's failure doesn't stop the others. Returns what the HOME run returned (the
+        caller saves home's post ids on the stream itself)."""
+        first: Tuple[str, str] = ("", "")
+        home = self.store.server
+        for sid in self._servers_for(person.get("id")):
+            with self.store.as_server(sid):
+                mine = self.store.person_by_id(person["id"])
+                if mine is None:
+                    continue
+                p = {**person, "grp": mine["grp"], "hidden": mine["hidden"]}
+                s = session
+                if sid != home and session.get("id"):
+                    row = self.store.session(int(session["id"])) or {}
+                    s = {**session, **{k: row[k] for k in POST_FIELDS if k in row}}
+                try:
+                    out = await job(p, s)
+                except Exception:
+                    log.exception("%s for %s in server %s failed", what, person.get("name"), sid)
+                    continue
+                if sid == home:
+                    first = out or ("", "")
+                elif out and out[1] and session.get("id"):
+                    self.store.update_session(int(session["id"]), post_channel=str(out[0]), post_message=str(out[1]))
+                poster = self._posters.get(sid)
+                if poster is not None:
+                    poster.poke()           # that server's calendar redraws within seconds
+        return first
+
+    async def post_start(self, person, session, live_on) -> Tuple[str, str]:
+        """The go-live card in every served server that follows this person (Watcher / Dispatcher call)."""
+        return await self._each_server(person, session, "go-live card", lambda p, s: self._start_here(p, s, live_on))
+
+    async def post_change(self, person, session, live_on) -> None:
+        await self._each_server(person, session, "card edit", lambda p, s: self._change_here(p, s, live_on))
+
+    async def post_end(self, person, session) -> None:
+        # one sign-off line per stream, the same on every server's card
+        line = signoff.pick(self.store, person["id"], session.get("id"))
+        await self._each_server(person, session, "was-live card", lambda p, s: self._end_here(p, s, line))
+
+    async def on_scheduled(self, person: Dict[str, Any], item: Dict[str, Any]) -> None:
+        """A new upcoming stream (Watcher / Dispatcher): nudge the calendar of every server following them."""
+        if self._calendar is not None:
+            await self._calendar.on_scheduled(person, item)
+        for sid in self._servers_for(person.get("id")):
+            if sid in self._posters:
+                self._posters[sid].poke()
+
     # ── helpers ────────────────────────────────────────────────────────
     async def dm_owner(self, text: str, png: Optional[bytes] = None) -> None:
-        """flavrpromo/pings.py's ``send`` (and the calendar pings, with the picture): one DM to OWNER_ID."""
+        """flavrpromo/pings.py's ``send`` (and the calendar pings, with the picture): one DM to OWNER_ID.
+        Only for the home server: other servers' calendars and cards never DM the bot's owner."""
+        if not self.store.is_home():
+            return
         user = self.get_user(self.settings.owner_id) or await self.fetch_user(self.settings.owner_id)
         files = [discord.File(io.BytesIO(png), filename="calendar.png")] if png else []
         await user.send(text, files=files, allowed_mentions=NO_PINGS)
 
     async def dm_collab(self, text: str, cid: int) -> None:
         """flavrpromo/calendar_post.py ``collab_tick``: one possible collab, with Confirm / Not a collab."""
+        if not self.store.is_home():
+            return
         user = self.get_user(self.settings.owner_id) or await self.fetch_user(self.settings.owner_id)
         await user.send(text[:2000], view=collab_view(cid), allowed_mentions=NO_PINGS, suppress_embeds=True)
 
@@ -258,6 +485,10 @@ class PromoBot(discord.Client):
         """flavrpromo/calendar_post.py's share package: the picture with the first message, then one DM
         per text so each copies on its own. No link previews (they'd hide the text on a phone).
         ``user_id``: who gets it (a talent's own share, flavrpromo/talent.py); 0 = the owner."""
+        if not self.store.is_home() and not user_id:
+            return
+        if self.settings.test_mode:
+            user_id = 0                     # the test stack DMs nobody but the owner (copied data names real talents)
         uid = int(user_id or self.settings.owner_id)
         user = self.get_user(uid) or await self.fetch_user(uid)
         for i, text in enumerate(messages):
@@ -331,7 +562,10 @@ class PromoBot(discord.Client):
 
     async def on_ready(self) -> None:
         log.info("Discord: logged in as %s", self.user)
+        first = not self.ready_event.is_set()
         self.ready_event.set()
+        if first:                           # on_ready also fires after a reconnect
+            await self.sweep_servers()
 
     # ── Discord events ─────────────────────────────────────────────────
     async def on_raw_message_delete(self, p: discord.RawMessageDeleteEvent) -> None:
@@ -347,7 +581,7 @@ class PromoBot(discord.Client):
         info = live_on.get(main) or {}
         e = discord.Embed(title=f"{person['name']} is live", description=session.get("title") or info.get("title") or "",
                           url=info.get("url") or session.get("url") or None,
-                          colour=groups.colour_int(person.get("grp") or "flavr"))
+                          colour=groups.colour_int(person.get("grp") or groups.default_key()))
         links = " · ".join(f"[{PLATFORM_ICONS.get(p, p)}]({i.get('url')})" for p, i in live_on.items())
         e.add_field(name="Watch", value=links or "—", inline=False)
         # the game with its history tag, and the games before it in this stream (flavrpromo/games.py)
@@ -438,13 +672,14 @@ class PromoBot(discord.Client):
             log.info("go-live post as %s in %s failed, posting as the bot: %s", key, channel.id, e)
             return None
 
-    async def post_start(self, person, session, live_on) -> Tuple[str, str]:
-        """The go-live card, in every place talent.live_channels picks: the group's live channel and
+    async def _start_here(self, person, session, live_on) -> Tuple[str, str]:
+        """One server's go-live card (``post_start`` runs this once per server, "as" that server), in
+        every place talent.live_channels picks: the group's live channel and
         the person's own talent channel (either can be switched off per person). Returns the first
         post (the watcher saves it as post_channel / post_message); the others are saved in the
         session's extra_posts, so post_change / post_end update every copy."""
         main = main_platform(person, live_on)
-        if not person.get("is_owner"):
+        if not person.get("is_owner") and self.store.is_home():
             self.pinger.friend_live(person["name"], PLATFORM_ICONS.get(main, main))
         segs_now = self.store.segments(session["id"]) if session.get("id") else []
         await self._look_up(segs_now[-1]["game"] if segs_now else str(session.get("game") or ""))
@@ -498,7 +733,7 @@ class PromoBot(discord.Client):
                 continue
         return out
 
-    async def post_change(self, person, session, live_on) -> None:
+    async def _change_here(self, person, session, live_on) -> None:
         segs_now = self.store.segments(session["id"]) if session.get("id") else []
         await self._look_up(segs_now[-1]["game"] if segs_now else "")
         kw: Dict[str, Any] = {}
@@ -576,8 +811,8 @@ class PromoBot(discord.Client):
             log.warning("recap picture failed: %s", e)
             return None
 
-    async def post_end(self, person, session) -> None:
-        line = signoff.pick(self.store, person["id"], session.get("id"))
+    async def _end_here(self, person, session, line) -> None:
+        """One server's "was live" edit. ``line``: the sign-off line ``post_end`` picked (or None)."""
         # the host's closing line; when it reads out the sign-off line, the card doesn't repeat it
         kw: Dict[str, Any] = {}
         key = self._host_of(session)
@@ -755,8 +990,39 @@ class PromoBot(discord.Client):
             g = await pick_group(inter, group)
             if g is None:
                 return
+            handle = handle.strip()
+            # The master list (flavrpromo/store.py): a channel another server already follows belongs to
+            # ONE person, so this server follows that person instead of adding the channel twice.
+            has = bot.store.account_owner(platform.value, handle)
+            known = bot.store.person_anywhere(name)
+            if has is not None and (known is None or known["id"] != has):
+                other = next((p for p in bot.store.everyone() if p["id"] == has), None)
+                if other is None or bot.store.person_by_id(has) is not None:
+                    await inter.response.send_message(f"{platform.name} {handle} is already on the list"
+                                                      + (f" as {other['name']}." if other else "."), ephemeral=True)
+                    return
+                bot.store.follow(has, g, added_by=str(inter.user))
+                await inter.response.send_message(f"{platform.name} {handle} is already known as **{other['name']}**, "
+                                                  f"so this server now follows them under that name.", ephemeral=True)
+                return
+            # the ⭐ owner mark is one value for the whole bot (it drives the owner's quiet hours): only
+            # the home server or the bot's owner sets it
+            owner = owner and (bot.store.is_home() or bot.is_owner_id(inter.user))
+            if known is not None and bot.store.person_by_id(known["id"]) is None and has is None \
+                    and not bot.is_owner_id(inter.user):
+                # someone by that name is followed elsewhere, but this is a channel they don't have: a
+                # different streamer with the same name, or a new channel only the owner should add
+                await inter.response.send_message(
+                    f"Another server already follows someone called {known['name']}, without that channel. "
+                    "Use a different name if this is someone else, or ask the bot's owner to add the channel.",
+                    ephemeral=True)
+                return
             pid = bot.store.add_person(name, g, owner, str(inter.user))
-            if not bot.store.add_account(pid, platform.value, handle.strip()):
+            if has == pid:
+                await inter.response.send_message(f"Following {name}: {platform.name} {handle} was already on the list.",
+                                                  ephemeral=True)
+                return
+            if not bot.store.add_account(pid, platform.value, handle):
                 await inter.response.send_message(f"{platform.name} {handle} is already on the list.", ephemeral=True)
                 return
             await inter.response.send_message(f"Following {name} on {platform.name} ({handle}). "
@@ -856,6 +1122,14 @@ class PromoBot(discord.Client):
             rows = parse_import(lines.replace(";", "\n"))
             added = 0
             for name, plat, handle, group in rows:
+                has = bot.store.account_owner(plat, handle)
+                if has is not None:
+                    # known on the master list (maybe from another server): follow that person here
+                    added += bot.store.follow(has, group, added_by=str(inter.user))
+                    continue
+                known = bot.store.person_anywhere(name)
+                if known is not None and bot.store.person_by_id(known["id"]) is None and not bot.is_owner_id(inter.user):
+                    continue                # same name as someone another server follows: skipped (see /friend add)
                 pid = bot.store.add_person(name, group, False, str(inter.user))
                 added += bot.store.add_account(pid, plat, handle)
             await inter.response.send_message(f"Added {added} channel(s) from {len(rows)} line(s). "
@@ -1104,7 +1378,7 @@ class PromoBot(discord.Client):
             In a talent channel (no group typed) only that person. ``post``: for everyone, in this channel,
             or in ``channel_id`` (/calendar post: the group's calendar channel)."""
             here = talent.person_for_channel(bot.store, inter.channel_id) if not group else None
-            g = here.get("grp") or "flavr" if here else await pick_group(inter, group)
+            g = here.get("grp") or groups.default_key() if here else await pick_group(inter, group)
             if g is None:
                 return
             await inter.response.defer(ephemeral=not post or bool(channel_id), thinking=True)
@@ -1166,7 +1440,7 @@ class PromoBot(discord.Client):
                 if off < 0:
                     await inter.response.defer(ephemeral=True, thinking=True)
                     await bot.calendar.ensure_backfill(start)
-                w = talent.only(bot.calendar.build(here.get("grp") or "flavr", start, recap=off < 0), here["id"])
+                w = talent.only(bot.calendar.build(here.get("grp") or groups.default_key(), start, recap=off < 0), here["id"])
                 card = make_embed(talent.week_card(w, here["name"]))
                 if inter.response.is_done():
                     await inter.followup.send(embed=card, ephemeral=True, allowed_mentions=NO_PINGS)
@@ -1261,7 +1535,7 @@ class PromoBot(discord.Client):
                 # in a talent channel: that person's own share text, DMed to whoever asked (flavrpromo/talent.py)
                 await inter.response.defer(ephemeral=True, thinking=True)
                 if when:            # just those days (flavrpromo/focus.py)
-                    ok = await focus.share(bot.calendar, here.get("grp") or "flavr", when.value, "",
+                    ok = await focus.share(bot.calendar, here.get("grp") or groups.default_key(), when.value, "",
                                            here["id"], inter.user.id)
                 else:
                     ok = await bot.calendar.share_person(here, week.value if week else 0, inter.user.id)
@@ -1666,4 +1940,121 @@ class PromoBot(discord.Client):
 
 
         talent.register(tree, bot, managers_only, day_choices, parse_time)     # /talent and /me
+        # ── /server: which Discord servers this bot serves (the bot's owner only; many servers) ──
+        server_cmd = app_commands.Group(name="server", description="Other Discord servers this bot serves (bot owner only)")
+
+        def server_id(text: str) -> int:
+            digits = re.sub(r"\D", "", text or "")
+            return int(digits) if 15 <= len(digits) <= 20 else 0
+
+        @server_cmd.command(name="allow", description="Let this bot serve another server (then add the bot to it)")
+        @app_commands.describe(server="The server's id: right-click the server icon → Copy Server ID (Developer Mode)")
+        async def server_allow(inter: discord.Interaction, server: str):
+            if not await owner_only(inter):
+                return
+            sid = server_id(server)
+            if not bot.store.server:
+                await inter.response.send_message("Set GUILD_ID (your own server's id) in the stack first: it tells me "
+                                                  "which server is home.", ephemeral=True)
+                return
+            if not sid or sid == bot.store.server:
+                await inter.response.send_message("That isn't another server's id.", ephemeral=True)
+                return
+            bot.store.put("allowed_servers", sorted(set(bot.allowed()) | {sid}))
+            guild = bot.get_guild(sid)
+            if guild is None:
+                await inter.response.send_message(f"`{sid}` is on the allow list. Add me to that server now and I set it up "
+                                                  "by myself.", ephemeral=True)
+                return
+            await inter.response.defer(ephemeral=True)
+            await bot.adopt(guild)
+            await inter.followup.send(f"**{guild.name}** is set up. Its managers can use /setup live-channel, "
+                                      "/setup calendar-channel and /friend add there.", ephemeral=True)
+
+        @server_cmd.command(name="remove", description="Stop serving a server: I leave it and forget its settings")
+        @app_commands.describe(server="The server's id (see /server list)")
+        async def server_remove(inter: discord.Interaction, server: str):
+            if not await owner_only(inter):
+                return
+            sid = server_id(server)
+            if not sid or sid == bot.store.server:
+                await inter.response.send_message("That isn't another server's id.", ephemeral=True)
+                return
+            await inter.response.defer(ephemeral=True)
+            bot.store.put("allowed_servers", sorted(set(bot.allowed()) - {sid}))
+            bot.store.put("pending_servers", sorted(set(bot.store.get("pending_servers") or []) - {sid}))
+            bot.drop(sid)
+            row = bot.store.server_row(sid)
+            bot.store.server_forget(sid)        # its follows, settings and post records; shared streamers stay
+            guild = bot.get_guild(sid)
+            if guild is not None:
+                try:
+                    await guild.leave()
+                except discord.HTTPException as e:
+                    log.warning("leaving %s: %s", sid, e)
+            name = (guild.name if guild else (row or {}).get("name")) or str(sid)
+            await inter.followup.send(f"Stopped serving **{name}**. People only that server followed are no longer "
+                                      "checked.", ephemeral=True)
+
+        @server_cmd.command(name="list", description="Home, the servers I serve, and any I'm in without being allowed")
+        async def server_list(inter: discord.Interaction):
+            if not await owner_only(inter):
+                return
+            rows = {r["id"]: r for r in bot.store.servers()}
+            lines = []
+            for r in rows.values():
+                where = "🏠 home" if r["home"] else ("✅ serving" if r["id"] in bot._served else "➖ allowed, but I'm not in it")
+                lines.append(f"{where}: **{r['name'] or r['id']}** (`{r['id']}`) · follows {r['follows']}")
+            for sid in bot.allowed():
+                if sid not in rows:
+                    lines.append(f"➖ allowed, waiting for me to be added: `{sid}`")
+            for g in bot.guilds:
+                if g.id != bot.store.server and g.id not in bot.allowed():
+                    lines.append(f"⚠️ not allowed (I do nothing there): **{g.name}** (`{g.id}`)")
+            await inter.response.send_message("\n".join(lines)[:1900] or "Only the home server.", ephemeral=True)
+
+        tree.add_command(server_cmd)
+
+        # ── /test: only on the test stack (TEST_MODE, docs/TEST_STACK.md) ──
+        if bot.settings.test_mode:
+            test_cmd = app_commands.Group(name="test", description="Test stack tools (bot owner only)")
+
+            @test_cmd.command(name="replay", description="Run someone's last stream through the bot again: card, edit, was-live")
+            @app_commands.autocomplete(name=person_auto)
+            @app_commands.describe(name="Who (from the copied list)", wait="Seconds between the three steps (default 5)")
+            async def test_replay(inter: discord.Interaction, name: str, wait: app_commands.Range[int, 0, 120] = 5):
+                if not await owner_only(inter):
+                    return
+                person = bot.store.person(name)
+                last = bot.store.last_session(person["id"]) if person else None
+                if not last:
+                    await inter.response.send_message(f"No stream of {name} in the copied data.", ephemeral=True)
+                    return
+                await inter.response.send_message(f"Replaying {person['name']}'s stream from <t:{int(last['started_at'])}:f> "
+                                                  "in the test channel: go-live card, an edit, then the was-live card.",
+                                                  ephemeral=True)
+                # a fresh stream row so the real one (and its post ids from the live server) stays as copied
+                links = json.loads(last.get("links") or "{}") if isinstance(last.get("links"), str) else (last.get("links") or {})
+                plats = json.loads(last.get("platforms") or "[]") if isinstance(last.get("platforms"), str) else (last.get("platforms") or [])
+                now = time.time()
+                length_s = float(last.get("ended_at") or now) - float(last["started_at"])
+                sid = bot.store.start_session(person["id"], now - length_s, title=last.get("title") or "", url=last.get("url") or "",
+                                              game=last.get("game") or "", platforms=plats, links=links, source="test")
+                live_on = {p: {"title": last.get("title") or "", "url": links.get(p) or last.get("url") or "",
+                               "game": last.get("game") or ""} for p in (plats or ["twitch"])}
+                try:
+                    ch, msg = await bot.post_start(person, bot.store.session(sid), live_on)
+                    bot.store.update_session(sid, post_channel=ch, post_message=msg)
+                    await asyncio.sleep(wait)
+                    await bot.post_change(person, bot.store.session(sid), live_on)
+                    await asyncio.sleep(wait)
+                    bot.store.update_session(sid, ended_at=now, vod_url=last.get("vod_url") or "")
+                    await bot.post_end(person, bot.store.session(sid))
+                    await inter.followup.send("Replay done." if msg else "Nothing was posted: set TEST_CHANNEL, or "
+                                              "/setup live-channel for that person's group.", ephemeral=True)
+                finally:
+                    bot.store.delete_session(sid)       # the replay never stays in the calendar or the reviews
+
+            tree.add_command(test_cmd)
+
         promo.register(tree, bot, managers_only)    # community calendar: message menu + /community (flavrpromo/promo.py)

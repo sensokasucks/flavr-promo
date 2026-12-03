@@ -87,6 +87,10 @@ async def main() -> int:
     if store.safety_copy:
         log.info("Changed the database to the master list (one streamer list, followed per server). "
                  "A copy from before the change is at %s", store.safety_copy)
+    if s.test_mode and store.rehome(s.guild_id):
+        # the test stack (docs/TEST_STACK.md): a copy of the live bot's data names the live server as
+        # home; the test bot lives in its own server, which takes over everything home followed
+        log.info("Test stack: the copied data now belongs to the test server %s", s.guild_id)
     groups.init(store)                      # custom groups (/group add) live in this database
     if does_data:
         folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)
@@ -117,6 +121,7 @@ async def main() -> int:
             # the Discord container: the watcher's answers come from what the Data container wrote
             watcher = link.RemoteWatcher(store, checkers, link.Jobs(store))
         server = Server(store)
+        server.link_key, server.data_dir = s.link_key, s.data_dir       # /export for the test stack (LINK_KEY)
         server.owner_live = watcher.owner_live
         bot: PromoBot
 
@@ -134,17 +139,30 @@ async def main() -> int:
         # the page's Restore button stops the bot this way; Docker ("restart: unless-stopped") starts it
         # again and the restore runs at the top of main()
         backups.restart = bot.close
+        if s.test_mode:
+            backups.live_url, backups.link_key = s.live_url, s.link_key     # "Copy from the live bot"
         if not s.backup_passphrase:
             log.warning("BACKUP_PASSPHRASE is empty: backups are not locked and leave out the stack's settings "
                         "(tokens, keys). Set it to get a backup a new machine can be rebuilt from (docs/BACKUP.md).")
         shooter = Screenshotter(s.chromium_path)
-        poster = CalendarPoster(store, bot, ImageCache(Path(s.data_dir) / "cache" / "img", http), shooter,
+        images = ImageCache(Path(s.data_dir) / "cache" / "img", http)
+        poster = CalendarPoster(store, bot, images, shooter,
                                 tz=s.timezone, preview_hour=s.calendar_preview_hour,
                                 ping=lambda: pinger.switches().get("calendar", False), quiet=pinger.quiet_now,
                                 hold=lambda text: pinger.ping("calendar", text), backfill=watcher.backfill,
                                 share_on=lambda: pinger.switches().get("share", False),
                                 collab_on=lambda: pinger.switches().get("collab", False))
         bot.calendar = poster
+
+        def other_poster() -> CalendarPoster:
+            # The calendar of another server the bot serves (bot.adopt makes one per server and runs it
+            # "as" that server, flavrpromo/store.py as_server). Same pictures and time zone; none of
+            # the owner's DMs (calendar changes, share text, collab questions): those are home's.
+            other = CalendarPoster(store, bot, images, shooter, tz=s.timezone,
+                                   preview_hour=s.calendar_preview_hour, backfill=watcher.backfill)
+            other.web_url, other.http, other.game_info = poster.web_url, http, game_info
+            return other
+        bot.poster_factory = other_poster
         # go-live cards posted as the host (flavrpromo/host_webhooks.py): one channel webhook per host,
         # WebP faces drawn to PNG avatars with the same Chromium; kv hosts_webhook (settings page, Hosts)
         bot.host_hooks = host_webhooks.HostWebhooks(bot, store, shooter)
@@ -204,27 +222,36 @@ async def main() -> int:
                  asyncio.create_task(after_ready(poster.run), name="calendar"),
                  asyncio.create_task(after_ready(bot.promo.run), name="community"),
                  asyncio.create_task(after_ready(backups.run), name="backups")]      # after ready: a failure DMs the owner
+        # The test stack leaves the platforms alone unless TEST_CHECKS is on: its data is a copy of the
+        # live bot's, and checking everyone twice would spend the YouTube quota twice (docs/TEST_STACK.md)
+        checks_on = not s.test_mode or s.test_checks
+        if not checks_on:
+            log.info("Test stack: platform checks are off (TEST_CHECKS=1 turns them on). Use the Backups page's "
+                     "\"Copy from the live bot\" for data and /test replay for go-live cards.")
         if role == "all":
             # one container: the watcher calls the bot directly
             watcher.guess_game = game_info.guess     # YouTube titles → game (games.py detect_how "igdb")
             watcher.on_start = on_start
             watcher.on_change = bot.post_change
             watcher.on_end = on_end
-            watcher.on_scheduled = poster.on_scheduled
+            watcher.on_scheduled = bot.on_scheduled
 
             async def watch(platform: str) -> None:
                 await bot.ready_event.wait()        # posts need the Discord channels loaded
                 await watcher.run_platform(platform)
 
-            tasks.append(asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"))
+            if checks_on:
+                tasks.append(asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"))
             for platform, checker in checkers.items():
+                if not checks_on:
+                    continue
                 if checker.ready:
                     tasks.append(asyncio.create_task(watch(platform), name=f"watch-{platform}"))
                 else:
                     log.info("%s watcher off: its keys aren't set (.env.example)", platform.title())
         else:
             # two containers: the same four calls, made from the events the Data container queued
-            dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, poster.on_scheduled)
+            dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, bot.on_scheduled)
             tasks.append(asyncio.create_task(after_ready(dispatcher.run), name="events"))
         try:
             await bot.start(s.discord_token)
@@ -259,9 +286,15 @@ async def run_data(s, store: Store, checkers, every, game_info: GameInfo) -> int
     tasks = [asyncio.create_task(link.heartbeat(store), name="heartbeat"),
              # ends when the Backups page asked for a restore: this container must let go of the database
              asyncio.create_task(link.restore_watch(s.data_dir), name="restore"),
-             asyncio.create_task(link.JobWorker(store, {"backfill": backfill}).run(), name="jobs"),
-             asyncio.create_task(watcher.run_schedules(), name="schedules")]
+             asyncio.create_task(link.JobWorker(store, {"backfill": backfill}).run(), name="jobs")]
+    checks_on = not s.test_mode or s.test_checks       # the test stack: off unless TEST_CHECKS (see main)
+    if checks_on:
+        tasks.append(asyncio.create_task(watcher.run_schedules(), name="schedules"))
+    else:
+        log.info("Test stack: platform checks are off (TEST_CHECKS=1 turns them on).")
     for platform, checker in checkers.items():
+        if not checks_on:
+            continue
         if checker.ready:
             tasks.append(asyncio.create_task(link.run_checks(store, watcher, platform), name=f"watch-{platform}"))
         else:

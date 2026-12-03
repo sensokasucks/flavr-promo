@@ -440,8 +440,11 @@ class CalendarPoster:
             for g in groups.keys():         # FlaVR, Friends and any /group add ones
                 if self.store.get(f"calendar_channel.{g}"):
                     await self.refresh(g)
-            await self.collab_tick()        # possible collabs in titles → the owner's Confirm DM (collabs.py)
-            await talent.refresh_all(self)  # each talent channel's week card + recap (flavrpromo/talent.py)
+            if self.store.is_home():
+                # home server only (many servers, flavrpromo/store.py): collab questions go to the bot's
+                # owner, and talent channels are home channels
+                await self.collab_tick()        # possible collabs in titles → the owner's Confirm DM (collabs.py)
+                await talent.refresh_all(self)  # each talent channel's week card + recap (flavrpromo/talent.py)
             from . import focus             # late import: focus.py imports this module's ``line``
             await focus.tick(self)          # automatic "Today" / "This weekend" posts (/setup day-posts)
             self.images.prune()

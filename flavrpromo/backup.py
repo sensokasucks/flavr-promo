@@ -477,6 +477,11 @@ class Backups:
         # flavrpromo/__main__.py. None (tests, a run outside Docker) = the Restore button only leaves its
         # note and the page says to restart the bot by hand.
         self.restart: Optional[Callable[[], Awaitable[None]]] = None
+        # The TEST stack only (docs/TEST_STACK.md; set by flavrpromo/__main__.py when TEST_MODE is on):
+        # where the live stack's pages are (LIVE_URL) and the key both stacks share (LINK_KEY). With
+        # both set, the Backups page offers "Copy from the live bot".
+        self.live_url = ""
+        self.link_key = ""
 
     def ask_restore(self, name: str) -> str:
         """The Backups page's Restore button: check ``name`` (a file in BACKUP_DIR) opens with the
