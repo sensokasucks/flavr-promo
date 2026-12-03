@@ -27,6 +27,11 @@ Rules
   which group, hidden or not. Read `grp` / `hidden` only from the rows `Store` returns (never from the
   old people columns, which are kept filled for the home server so a roll-back still works). New
   reading code takes a `server` argument (None = the home server, GUILD_ID).
+- Two containers (2026-12-03, `flavrpromo/link.py`, `PROMO_ROLE` data / discord / all): the watcher
+  half must never touch Discord and the Discord half must never run timed platform checks. What the
+  watcher tells the bot goes through the `outbox` table, what the bot asks of the watcher through
+  `jobs`, and what the bot reads of the watcher's memory through kv "watcher_state"; a new call
+  between the halves needs one of those three, and must still work with role "all".
 - Backups (`flavrpromo/backup.py`, docs/BACKUP.md): a new file or folder in DATA_DIR is packed unless
   it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
 - Tests: `python -m pytest` (no network). CI runs them on every push.

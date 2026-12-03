@@ -57,6 +57,18 @@ Tables
             once. follows is what makes a streamer show up in one server and not in another.
             One group per person per server for now (the unique index follows_one).
 
+  outbox    things the DATA container wants the DISCORD container to do (flavrpromo/link.py, the stack
+            split in two, 2026-12-03): one row per event, kind "start" / "change" / "end" / "scheduled",
+            payload = JSON. The Discord side handles them oldest first and deletes each when done.
+            Empty and unused when the bot runs as one container (PROMO_ROLE all).
+  jobs      the other direction: work the Discord container asks the Data container to do and waits
+            for (kind "backfill": fill a week in from the platforms). state "new" → "running" →
+            "done" / "failed", result = JSON. Old rows are cleared by ``job_clean``.
+
+Two containers, one database: with PROMO_ROLE data / discord both open this file. It is in WAL mode
+with a 5 s busy wait, which is SQLite's own way for two programs on one PC to share a file. Each
+method here commits before it returns, so neither side holds the file for long.
+
 The master list and the old columns: people.grp and people.hidden are where the group and the hidden
 flag lived before follows. They are still written for the HOME server (never read), so the database
 keeps working if the stack is rolled back to an older version. Read ``grp`` / ``hidden`` only from the
@@ -255,6 +267,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS follows_one ON follows(server_id, person_id);
 CREATE INDEX IF NOT EXISTS follows_person ON follows(person_id);
 """
 
+# The two-container link (flavrpromo/link.py). Made with MASTER_SCHEMA.
+LINK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL DEFAULT '{}',
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  args TEXT NOT NULL DEFAULT '{}',
+  state TEXT NOT NULL DEFAULT 'new',
+  result TEXT NOT NULL DEFAULT 'null',
+  error TEXT NOT NULL DEFAULT '',
+  created_at REAL NOT NULL,
+  done_at REAL
+);
+"""
+
 # Columns added after round 1. A database made by round 1 gets them on start (Store.__init__);
 # a new database gets them the same way, so SCHEMA above stays the round-1 shape.
 #   sessions.links      JSON {platform: url} of every platform the stream was on
@@ -321,6 +353,16 @@ class Store:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA foreign_keys = ON")
+        if str(path) != ":memory:":
+            # shared by the Data and Discord containers (see the top): wait up to 5 s for the other
+            # one's write instead of failing, and WAL so a reader never blocks the writer. Harmless
+            # with one container. WAL keeps two side files next to the database (-wal, -shm);
+            # flavrpromo/backup.py copies through SQLite, so a backup never needs them.
+            self._db.execute("PRAGMA busy_timeout = 5000")
+            try:
+                self._db.execute("PRAGMA journal_mode = WAL")
+            except sqlite3.OperationalError:
+                pass                # a folder that can't do WAL (some network shares): the old mode still works
         # where the safety copy went, when this start changed an older database to the master list
         # (None otherwise); flavrpromo/__main__.py logs it
         self.safety_copy: Optional[Path] = self._copy_before_master_list()
@@ -330,6 +372,7 @@ class Store:
             if col not in have:
                 self._db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
         self._db.executescript(MASTER_SCHEMA)
+        self._db.executescript(LINK_SCHEMA)
         self._db.commit()
         self.server = self._settle_home(int(home_server or 0))
         self._adopt_unfollowed()
@@ -672,6 +715,13 @@ class Store:
             self._db.execute(f"UPDATE sessions SET {', '.join(k + '=?' for k in fields)} WHERE id=?",
                              (*fields.values(), sid))
             self._db.commit()
+
+    def session(self, sid: int) -> Optional[Dict[str, Any]]:
+        """One stream's row as it is in the database right now (flavrpromo/link.py: the Discord side
+        reads the post ids it saved itself before handling an event the Data side wrote earlier)."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+        return dict(row) if row else None
 
     def sessions_between(self, start: float, end: float, group: Optional[str] = None,
                          server: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -1072,6 +1122,92 @@ class Store:
             n = self._db.execute("DELETE FROM collabs WHERE id=?", (cid,)).rowcount
             self._db.commit()
         return n > 0
+
+
+    # ── the two-container link (flavrpromo/link.py) ────────────────────
+    def outbox_put(self, kind: str, payload: Dict[str, Any], now: Optional[float] = None) -> int:
+        """Data side: queue one event for the Discord side."""
+        with self._lock:
+            cur = self._db.execute("INSERT INTO outbox(kind, payload, created_at) VALUES(?,?,?)",
+                                   (kind, json.dumps(payload), now or time.time()))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def outbox_next(self, limit: int = 20) -> List[Dict[str, Any]]:
+        """Discord side: the oldest waiting events, payload decoded: [{id, kind, payload, created_at}]."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute("SELECT * FROM outbox ORDER BY id LIMIT ?", (limit,))]
+        for r in rows:
+            try:
+                r["payload"] = json.loads(r["payload"])
+            except ValueError:
+                r["payload"] = {}
+        return rows
+
+    def outbox_done(self, event_id: int) -> None:
+        """Discord side: that event was handled (or given up on); forget it."""
+        with self._lock:
+            self._db.execute("DELETE FROM outbox WHERE id=?", (event_id,))
+            self._db.commit()
+
+    def job_put(self, kind: str, args: Dict[str, Any], now: Optional[float] = None) -> int:
+        """Discord side: ask the Data side to do something; returns the job's id (``job_get`` for the answer)."""
+        with self._lock:
+            cur = self._db.execute("INSERT INTO jobs(kind, args, created_at) VALUES(?,?,?)",
+                                   (kind, json.dumps(args), now or time.time()))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def job_claim(self) -> Optional[Dict[str, Any]]:
+        """Data side: take the oldest job nobody started (it becomes "running"), args decoded; None = nothing to do."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM jobs WHERE state='new' ORDER BY id LIMIT 1").fetchone()
+            if not row:
+                return None
+            self._db.execute("UPDATE jobs SET state='running' WHERE id=?", (row["id"],))
+            self._db.commit()
+        d = dict(row)
+        try:
+            d["args"] = dict(json.loads(d["args"]))
+        except (ValueError, TypeError):
+            d["args"] = {}
+        return d
+
+    def job_finish(self, job_id: int, result: Any = None, error: str = "", now: Optional[float] = None) -> None:
+        """Data side: the job's answer (``result``, anything JSON can hold) or why it failed (``error``)."""
+        with self._lock:
+            self._db.execute("UPDATE jobs SET state=?, result=?, error=?, done_at=? WHERE id=?",
+                             ("failed" if error else "done", json.dumps(result), error, now or time.time(), job_id))
+            self._db.commit()
+
+    def job_get(self, job_id: int) -> Optional[Dict[str, Any]]:
+        """One job with ``result`` decoded; None when it was cleared."""
+        with self._lock:
+            row = self._db.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["result"] = json.loads(d["result"])
+        except ValueError:
+            d["result"] = None
+        return d
+
+    def job_drop(self, job_id: int) -> None:
+        """Discord side: stop waiting for a job (it is removed if nobody started it yet)."""
+        with self._lock:
+            self._db.execute("DELETE FROM jobs WHERE id=? AND state='new'", (job_id,))
+            self._db.commit()
+
+    def job_clean(self, before: float, stuck_before: Optional[float] = None) -> None:
+        """Data side: forget answered jobs older than ``before`` (unix s); jobs left "running" from before
+        ``stuck_before`` (this container's start: whatever ran them is gone) are marked failed."""
+        with self._lock:
+            self._db.execute("DELETE FROM jobs WHERE state IN ('done', 'failed') AND created_at < ?", (before,))
+            if stuck_before is not None:
+                self._db.execute("UPDATE jobs SET state='failed', error='the data container restarted', done_at=? "
+                                 "WHERE state='running' AND created_at < ?", (time.time(), stuck_before))
+            self._db.commit()
 
 
 def _collab_row(r: sqlite3.Row) -> Dict[str, Any]:

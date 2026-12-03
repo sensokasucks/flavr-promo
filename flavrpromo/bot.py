@@ -653,6 +653,11 @@ class PromoBot(discord.Client):
                 mark = "⚠️" if s["error"] else ("✅" if s["ready"] else "➖ no key")
                 parts.append(f"{p.title()} {mark} {ago(s['last_check']) if s['ready'] else ''}".strip())
             lines.append(f"**Watcher:** {ws['people']} people · " + " · ".join(parts))
+            data = ws.get("data")           # only with two containers (flavrpromo/link.py RemoteWatcher.status)
+            if data is not None and not data["alive"]:
+                since = f"last heard from {length(data['age'])} ago" if data["age"] is not None else "it has never reported"
+                lines.append(f"⚠️ **The data container isn't running** ({since}): nobody shows as live and no go-live "
+                             "cards are posted until it is. Portainer → Containers → flavr-promo-data.")
             live = bot.store.live_now()
             lines.append(f"**Live now:** {len(live)}")
             await inter.response.send_message("\n".join(lines), ephemeral=True)

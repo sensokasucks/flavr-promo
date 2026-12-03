@@ -69,14 +69,16 @@ Only one machine may run the bot at a time: a Discord bot token can only be conn
 
 1. Install Docker and Portainer, and mount the backup folder as in part 2.
 2. Portainer → Stacks → Add stack → Repository, as in [PORTAINER.md](PORTAINER.md), but leave
-   `DISCORD_TOKEN` **empty** for now and deploy. This builds the image and makes the empty data
-   volume. The bot can't start without a token (the log says so), so stop the stack once the build is done.
+   `DISCORD_TOKEN` **empty** for now and deploy. This builds the image and makes the data volume.
+   The bot can't log in without a token (its log says so), so stop the stack once the build is done.
 3. In the terminal, unpack (it asks for the passphrase):
    ```bash
    docker run --rm -it -v flavr-promo_flavr-promo-data:/data -v /mnt/flavr-backups:/backup \
-     flavr-promo:latest python -m flavrpromo.backup unpack /backup/flavr-promo-<date>.fpb
+     flavr-promo:latest python -m flavrpromo.backup unpack --force /backup/flavr-promo-<date>.fpb
    ```
-   It checks the file first and says how many people, channels and streams came back.
+   It checks the file first and says how many people, channels and streams came back. `--force` is
+   needed because step 2 already made a new, empty database; it is moved aside into
+   `replaced-<date>/`, not deleted.
 4. Show the settings that were inside, and paste them into the stack's Environment variables
    (Advanced mode). Add `BACKUP_FOLDER` (and `IMPORT_DIR` if you used it):
    ```bash

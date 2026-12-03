@@ -51,6 +51,9 @@ def _hours(raw: str, default: tuple[int, int]) -> tuple[int, int]:
 
 @dataclass
 class Settings:
+    # Which half of the bot this container is (flavrpromo/link.py): "all" = everything in one program,
+    # "data" = the go-live watcher only (no Discord), "discord" = the bot and pages (no platform checks)
+    role: str = "all"
     # Discord
     discord_token: str = ""
     owner_id: int = 0                   # the streamer's Discord user id: owner-only commands + DM pings
@@ -107,7 +110,9 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
     """Settings from ``env`` (default: os.environ)."""
     env = os.environ if env is None else env
     g = lambda k, d="": str(env.get(k, d) or d).strip()  # noqa: E731
+    role = g("PROMO_ROLE", "all").lower()
     return Settings(
+        role=role if role in ("all", "data", "discord") else "all",
         discord_token=g("DISCORD_TOKEN"),
         owner_id=_int(env, "OWNER_ID", 0),
         guild_id=_int(env, "GUILD_ID", 0),
@@ -143,7 +148,8 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
 # set into a LOCKED backup (settings.env), so a new machine's stack can be filled in from it. Keep in
 # step with ``load`` above, .env.example and docker-compose.yml. BACKUP_FOLDER and IMPORT_DIR are
 # docker-compose.yml's own (which host folders get mounted); the container never sees them, so they
-# can't be listed here: docs/BACKUP.md tells the owner to note them.
+# can't be listed here: docs/BACKUP.md tells the owner to note them. PROMO_ROLE is set per container
+# by docker-compose.yml itself, not by the owner, so it isn't a stack setting either.
 ENV_NAMES = (
     "DISCORD_TOKEN", "OWNER_ID", "GUILD_ID", "LISTEN_HOST", "LISTEN_PORT", "WEB_ADDRESS",
     "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "YOUTUBE_API_KEY", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
@@ -157,6 +163,8 @@ ENV_NAMES = (
 def problems(s: Settings) -> list[str]:
     """Plain-words setup problems; the bot refuses to start while the first one is there."""
     out = []
+    if s.role == "data":
+        return out                  # the Data container never talks to Discord
     if not s.discord_token:
         out.append("DISCORD_TOKEN is empty: paste the bot token from the Discord developer portal.")
     if not s.owner_id:

@@ -1,33 +1,79 @@
 # FlaVR Promo stack. Portainer: Stacks → Add stack → Repository → this repo, compose path
 # docker-compose.yml; put the settings from .env.example under "Environment variables".
 # Full steps: docs/PORTAINER.md.
+#
+# Two containers from ONE image (flavrpromo/link.py; owner 2026-12-03):
+#   flavr-promo-data   asks Twitch / YouTube / Kick who is live and keeps the streamer data. No Discord.
+#   flavr-promo        the Discord bot, the calendar boards and the pages on port 3871.
+# They share the data volume (the database is how they talk); no ports are opened between them.
+# Either one can be restarted or updated in Portainer without stopping the other.
+# One container instead (e.g. a small copy for another group): delete the flavr-promo-data service,
+# the depends_on block and the PROMO_ROLE line of flavr-promo; the default role is "all".
+
+# the settings both containers read (the platform keys: the Discord side uses them for /schedule, the
+# community calendar's links and game look-ups; only the Data side runs the timed checks)
+x-shared-settings: &shared
+  GUILD_ID: ${GUILD_ID:-}
+  TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
+  TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
+  YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+  KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
+  KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
+  TZ: ${TZ:-America/New_York}
+
 services:
-  flavr-promo:
+  flavr-promo-data:
     build: .
     image: flavr-promo:latest
     # always build here from this repo; never try to download "flavr-promo" from Docker Hub (it isn't
     # there). Without this, Portainer's "Re-pull image" on redeploy fails with "pull access denied".
     pull_policy: build
+    container_name: flavr-promo-data
+    restart: unless-stopped
+    # no ports and no host network: it only makes outgoing calls to the platforms
+    environment:
+      <<: *shared
+      PROMO_ROLE: data
+    volumes:
+      - flavr-promo-data:/data
+      # FlaVR Bot's data folder, read-only, for the one-time copy on the first start
+      # (flavrpromo/import_old.py). IMPORT_DIR empty = ./import, an empty folder in this repo.
+      - ${IMPORT_DIR:-./import}:/import:ro
+    # healthy = it marked itself alive in the last 2.5 minutes (flavrpromo/link.py heartbeat). This
+    # replaces the image's own check, which asks the web page only the other container has.
+    healthcheck:
+      test: ["CMD", "python", "-m", "flavrpromo.link", "health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+  flavr-promo:
+    build: .
+    image: flavr-promo:latest
+    pull_policy: build
     container_name: flavr-promo
     restart: unless-stopped
+    # the Data container makes and updates the database: start after it is up
+    depends_on:
+      flavr-promo-data:
+        condition: service_healthy
     # host network: phones and OBS on the home network reach the pages at this PC's own address
     # (port LISTEN_PORT, default 3871; FlaVR Bot keeps 3870)
     network_mode: host
     environment:
+      <<: *shared
+      PROMO_ROLE: discord
       DISCORD_TOKEN: ${DISCORD_TOKEN:-}
       OWNER_ID: ${OWNER_ID:-}
-      GUILD_ID: ${GUILD_ID:-}
       LISTEN_PORT: ${LISTEN_PORT:-3871}
       WEB_ADDRESS: ${WEB_ADDRESS:-}
-      TWITCH_CLIENT_ID: ${TWITCH_CLIENT_ID:-}
-      TWITCH_CLIENT_SECRET: ${TWITCH_CLIENT_SECRET:-}
-      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
-      KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
-      KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
-      TZ: ${TZ:-America/New_York}
       QUIET_HOURS: ${QUIET_HOURS:-3-11}
       CALENDAR_PREVIEW_HOUR: ${CALENDAR_PREVIEW_HOUR:-10}
       CHROMIUM_PATH: ${CHROMIUM_PATH:-}
+      # KoboldCpp for the hosts' extra lines (optional; the settings page's own address wins)
+      KOBOLD_URL: ${KOBOLD_URL:-}
+      KOBOLD_KEY: ${KOBOLD_KEY:-}
       PROMO_WEEKLY_LIMIT: ${PROMO_WEEKLY_LIMIT:-7}
       PROMO_WAIT_HOURS: ${PROMO_WAIT_HOURS:-6}
       # nightly backup (flavrpromo/backup.py, docs/BACKUP.md)
@@ -40,9 +86,6 @@ services:
       # wipe of the PC); set it to a folder that lives on another machine, e.g. a mounted share
       # (docs/BACKUP.md). The container writes as user id 1000.
       - ${BACKUP_FOLDER:-flavr-promo-backups}:/backup
-      # FlaVR Bot's data folder, read-only, for the one-time copy on the first start
-      # (flavrpromo/import_old.py). IMPORT_DIR empty = ./import, an empty folder in this repo.
-      - ${IMPORT_DIR:-./import}:/import:ro
 
 volumes:
   flavr-promo-data:
