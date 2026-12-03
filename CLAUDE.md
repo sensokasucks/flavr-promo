@@ -57,6 +57,9 @@ Rules
   saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
   Website pictures: names only in people.picture / banner / schedule_pic; the files' copies in
   DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
+  Community streams on the website (2026-12-03): only people in kv "promo.public" (their own yes,
+  `/community website` or the website's "community_public" edit, which only the talent themselves may
+  make); the push never carries a poster's Discord name or id (`sitelink._community`).
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive".
   A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new

@@ -18,7 +18,7 @@ async def test_commands_register():
     menus = sorted(c.name for c in bot.tree.get_commands() if isinstance(c, app_commands.ContextMenu))
     assert menus == ["Add to community calendar", "Remove from community calendar"]
     community = next(c for c in bot.tree.get_commands() if c.name == "community")
-    assert sorted(c.name for c in community.commands) == ["list", "remove", "report-channel", "roles", "schedule"]
+    assert sorted(c.name for c in community.commands) == ["list", "remove", "report-channel", "roles", "schedule", "website"]
     # /calendar view and /calendar post take the same "when" as /calendar focus (Sen 2026-11-20)
     cal = next(c for c in bot.tree.get_commands() if c.name == "calendar")
     for name in ("view", "post", "focus", "share"):

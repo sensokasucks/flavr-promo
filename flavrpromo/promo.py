@@ -32,6 +32,15 @@ Safety: duplicates merge (the same video or the same channel within MATCH_WINDOW
 deleted post drops its streams, a moderator can take any off (/community remove, or the menu's
 "Remove from community calendar"), and nothing the bot posts pings anyone.
 
+The public website (owner 2026-12-03, plan doc "FlaVR Promo on 5 Discord servers", "Self-promo
+channels": streams stay in the server "unless the person opts in to the public site"): a poster's
+streams go on the Community group's page on vtuberhq.com ONLY after that person said yes, with
+/community website show:True, or a talent ticking the box on their own website page (edit
+"community_public", flavrpromo/sitelink.py). kv PUBLIC_KEY holds the Discord ids who said yes;
+/community website show:False takes the yes back and the streams leave the website with the next push.
+The website gets the stream facts only (platform, channel name, title, game, time, link), never the
+Discord name or id of the poster (flavrpromo/sitelink.py ``_community``).
+
 Who calls it: flavrpromo/bot.py (the menu entries, /community, a deleted post), flavrpromo/__main__.py
 (``run``), flavrpromo/calendar.py ``build_week`` (``tiles`` for the "community" board).
 Settings: PROMO_WEEKLY_LIMIT, PROMO_WAIT_HOURS (flavrpromo/config.py, .env.example).
@@ -61,6 +70,11 @@ YOUTUBE_EVERY = 600             # seconds between YouTube checks (quota: 1 unit 
 SOON = 30 * 60                  # a planned Twitch / Kick stream is checked from this long before its time
 LIVE_GONE = 8 * 60              # a live channel not seen live this long = the stream ended
 ROLES_KEY = "promo.roles"       # kv: [role id, ...] allowed to add their own posts
+# kv: [Discord user id as text, ...] who said yes to their community streams on the public website
+# ("promo." keys are in store.SHARED_KEYS: one list for the whole bot; the community calendar is
+# home-only). Read by flavrpromo/sitelink.py (the push), changed by /community website and the
+# website's "community_public" edit. A person's own yes only; nobody can give it for someone else.
+PUBLIC_KEY = "promo.public"
 
 # ── links ─────────────────────────────────────────────────────────────
 _URL = re.compile(r"https?://[^\s<>()\[\]]+", re.I)
@@ -185,6 +199,25 @@ def tiles(store: Any, a: float, b: float, now: float, recap: bool) -> List[Tile]
 
 
 PLATFORM_NAMES = {"youtube": "YouTube", "twitch": "Twitch", "kick": "Kick"}
+
+
+# ── the public website's yes (top of this file) ───────────────────────
+def public_ids(store: Any) -> set:
+    """The Discord ids (text) whose community streams may show on the public website (kv PUBLIC_KEY).
+    Called by flavrpromo/sitelink.py for every push."""
+    return {str(x) for x in (store.get(PUBLIC_KEY) or []) if str(x).isdigit()}
+
+
+def set_public(store: Any, user_id: Any, on: bool) -> bool:
+    """Say yes (``on``) or take it back for ONE person. Returns True when it changed anything. Called by
+    /community website (the person themselves) and flavrpromo/sitelink.py (the talent's own tick on the
+    website). The next website push (SITE_EVERY_SEC) then adds or drops their streams."""
+    uid = str(user_id)
+    have = public_ids(store)
+    if (uid in have) == bool(on):
+        return False
+    store.put(PUBLIC_KEY, sorted(have | {uid}) if on else sorted(have - {uid}))
+    return True
 
 
 class Promo:
@@ -573,6 +606,19 @@ def register(tree: Any, bot: Any, managers_only: Callable[[Any], Awaitable[bool]
             return
         await add_and_answer(inter, links, at)
 
+    @community.command(name="website", description="Show your community streams on our public website, or stop")
+    @app_commands.describe(show="True: your streams from this calendar may show on the website's Community page")
+    async def community_website(inter: discord.Interaction, show: bool):
+        # anyone may answer for themselves (and only for themselves): it's their own yes (PUBLIC_KEY)
+        set_public(bot.store, inter.user.id, show)
+        if show:
+            text = ("Thanks! Your streams on the community calendar will show on the Community page of our website "
+                    "(title, platform, channel name and time; never your Discord name) within a few minutes. "
+                    "/community website show:False takes them off again.")
+        else:
+            text = "Done: your community streams are off the website (it updates within a few minutes)."
+        await inter.response.send_message(text, ephemeral=True)
+
     @community.command(name="list", description="The community streams of a week, with their numbers")
     @app_commands.choices(week=[app_commands.Choice(name="This week", value=0), app_commands.Choice(name="Next week", value=1),
                                 app_commands.Choice(name="Last week", value=-1)])
@@ -636,4 +682,5 @@ def register(tree: Any, bot: Any, managers_only: Callable[[Any], Awaitable[bool]
     tree.add_command(community)
 
 
-__all__ = ["GROUP", "Link", "parse_link", "find_links", "parse_when", "tiles", "Promo", "register"]
+__all__ = ["GROUP", "PUBLIC_KEY", "Link", "parse_link", "find_links", "parse_when", "tiles", "public_ids", "set_public",
+           "Promo", "register"]

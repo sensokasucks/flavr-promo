@@ -42,6 +42,13 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            BEHIND_DAYS days, url = the VOD when there is one). Times are unix seconds.
   pictures (2026-12-03) picture, banner, schedule_picture: names of pictures uploaded on the website
            ("<32 hex>.webp"; people.picture / banner / schedule_pic), schedule_until (people.schedule_until)
+  community (2026-12-03, ``_community``) the community calendar's streams (flavrpromo/promo.py) of the
+           people who said yes to the website (/community website, or community_public below), for the
+           page of the home server's "community" group: [{group, talent (people.id of the poster when
+           they are a linked talent, else ""), platform, name (the platform channel's name, never the
+           poster's Discord name), title, game, url, at, end, state live / planned / past}], from
+           BEHIND_DAYS back to AHEAD_DAYS ahead, at most COMMUNITY_MAX. Talents also get
+           community_public (their own yes), for the tick box on their website page.
   tz       the bot's TZ (the website's default time zone for its group pages)
   edits_through  the newest website change already handled (kv "site_edits_through"), so the website
            stops laying it over the pushed data.
@@ -56,6 +63,8 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_picture               like talent_update (the talent, a manager, the owner)
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
+  community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
+                               not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
                                ``by`` is the manager even when the person accepted an invite link.
 A manager hiding a talent's change on the website arrives as an ordinary talent_update / talent_picture
 that puts the old values back, with "hides": <website change id> ("shows" for Show again); only logged.
@@ -125,6 +134,7 @@ AHEAD_DAYS = 8               # planned streams this far ahead
 BEHIND_DAYS = 8              # finished streams this far back
 GAMES_DAYS = 90              # games counted over this many days
 MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
+COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
 X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
@@ -298,6 +308,45 @@ def _facts(store: Store, now: float, tz_name: str) -> Dict[int, Dict[str, Any]]:
     return out
 
 
+def _public_name(r: Dict[str, Any]) -> str:
+    """The name a community stream shows under on the website: the platform channel's own name. promo.py
+    falls back to the poster's Discord name when a platform gave none; for Twitch and Kick the channel
+    login is always there, so anything that isn't that login (other than in letter case) is replaced by
+    it. YouTube rows carry the channel's title from videos.list (YouTube gives it for every public
+    video; promo.py's fallback would only be used if it ever came back blank)."""
+    name, channel = str(r.get("name") or ""), str(r.get("channel") or "")
+    if r.get("platform") in ("twitch", "kick") and channel and name.lower() != channel.lower():
+        return channel
+    return name
+
+
+def _community(store: Store, gm: "GroupMap", now: float) -> List[Dict[str, Any]]:
+    """The "community" list of the push (top of this file): the community calendar's rows of people who
+    said yes (promo.public_ids), shown on the home server's Community group page. Waiting rows (no time
+    yet) and planned times long gone are left out, like the calendar's own board (promo.tiles)."""
+    from .calendar import STALE_AFTER
+    from .promo import GROUP, public_ids
+    yes = public_ids(store)
+    key = gm.of(store.server, GROUP)
+    if not yes or not key:
+        return []
+    talent_of = {str(p["discord_user"]): str(p["id"]) for p in store.everyone() if p.get("discord_user")}
+    out: List[Dict[str, Any]] = []
+    for r in store.promo_between(now - BEHIND_DAYS * 86400, now + AHEAD_DAYS * 86400):
+        state = {"live": "live", "past": "past", "scheduled": "planned"}.get(r["state"])
+        if state is None or str(r.get("author_id") or "") not in yes:
+            continue
+        if state == "planned" and float(r["at"]) < now - STALE_AFTER:
+            continue
+        out.append({"group": key, "talent": talent_of.get(str(r["author_id"]), ""), "platform": r["platform"],
+                    "name": _public_name(r)[:60], "title": (r.get("title") or "")[:TITLE_LEN],
+                    "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "", "at": int(r["at"]),
+                    "end": int(r["end_at"] or 0) if state == "past" else 0, "state": state})
+        if len(out) >= COMMUNITY_MAX:
+            break
+    return out
+
+
 def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None) -> Dict[str, Any]:
     """Everything the website shows, in its push format (top of this file). ``test_server``: the
     TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none. ``tz``: the
@@ -316,6 +365,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
     for r in store.merch():
         merch_by.setdefault(int(r["person_id"]), []).append(r)
+    from .promo import public_ids
+    said_yes = public_ids(store)
     talents = []
     for p in store.everyone():
         keys = []
@@ -334,8 +385,10 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "channels": channels, **f, "promos": promos,
                         "picture": p.get("picture") or "", "banner": p.get("banner") or "",
                         "schedule_picture": p.get("schedule_pic") or "",
-                        "schedule_until": int(p.get("schedule_until") or 0)})
-    return {"servers": servers, "groups": group_list, "talents": talents, "tz": tz,
+                        "schedule_until": int(p.get("schedule_until") or 0),
+                        # their own yes to community streams on the website (``_community``)
+                        "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes})
+    return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
             "edits_through": int(store.get("site_edits_through") or 0)}
 
 
@@ -386,6 +439,8 @@ class EditApplier:
         uid = int(by)
         if op == "group_update":
             await self._group(data, uid)
+        elif op == "community_public":
+            await self._community_public(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
                     "talent_picture", "talent_link"):
             person = self._person(data.get("talent"))
@@ -419,6 +474,16 @@ class EditApplier:
         return person
 
     # the changes
+    async def _community_public(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """The talent's own tick "show my community streams on the website" (flavrpromo/promo.py
+        PUBLIC_KEY). Only the person themselves: a yes nobody else can give (or take back) for them."""
+        if not person.get("discord_user") or person["discord_user"] != str(uid):
+            raise Refused("only the talent themselves can choose this")
+        if not isinstance(data.get("on"), bool):
+            raise Refused("not understood")
+        from .promo import set_public
+        set_public(self.store, uid, data["on"])
+
     async def _group(self, data: Dict[str, Any], uid: int) -> None:
         found = GroupMap(self.store).by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
         if found is None:
@@ -731,9 +796,13 @@ def forget_person(store: Store, archive: Any, discord_id: str) -> Dict[str, int]
     later leave them out too: archive.SiteArchive.write ``forgotten``) and clean the old zips
     (``archive.forget``; None = no archive here, only remembered). Called by SiteLink._forget (the
     website's "Delete my sign-in data") and /server forget-archive (flavrpromo/bot.py, the owner, for a
-    removal request). Returns {"zips", "files"} changed."""
+    removal request). Also takes back their yes to community streams on the website
+    (flavrpromo/promo.py PUBLIC_KEY), so a person who asked to be forgotten leaves the group page too.
+    Returns {"zips", "files"} changed."""
     if not SNOWFLAKE_RE.match(discord_id or ""):
         raise ValueError("not a Discord id")
+    from .promo import set_public
+    set_public(store, discord_id, False)
     known = list(store.get("site_forgotten") or [])
     if discord_id not in known:
         store.put("site_forgotten", known + [discord_id])
