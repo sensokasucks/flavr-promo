@@ -8,7 +8,10 @@ Without `GUILD_ID` nothing here applies: the bot keeps one list for wherever it 
 
 ## Adding a server (only you can)
 
-1. In the Discord developer portal, keep **Public Bot off**, so nobody else can invite the bot.
+1. In the Discord developer portal, keep **Public Bot off**, so nobody else can invite the bot. To
+   switch it off, first set **Installation → Install Link** to **None** and save, then **Bot → Public
+   Bot** off; Discord refuses the second step before the first. Your own invite link (**OAuth2 → URL
+   Generator**) keeps working for you.
 2. In your own server: `/server allow server:<that server's id>` (right-click the server icon → Copy
    Server ID, with Developer Mode on).
 3. Add the bot to that server with your invite link. It sets itself up and DMs you.

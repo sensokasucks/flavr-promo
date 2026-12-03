@@ -19,7 +19,10 @@ test server.
 ## Set it up (once)
 
 **In the Discord developer portal:** make a second application, for example "FlaVR Promo Test", with
-its own bot token. Leave "Public Bot" off. Add it to your test server only.
+its own bot token. Switch "Public Bot" off: first set **Installation → Install Link** to **None** and
+save (Discord refuses a private bot that still has its public install link), then **Bot → Public Bot**
+off. Add it to your test server only, with the link from **OAuth2 → URL Generator** (`bot` and
+`applications.commands`, the same permissions as the live bot); that link works for you alone.
 
 **On the live stack** (Portainer → Stacks → flavr-promo → Environment variables): add `LINK_KEY` with
 one long random word, then update the stack.
