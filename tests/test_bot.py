@@ -27,7 +27,7 @@ async def test_commands_register():
     # only the calendar / go-live / reports commands: Stream Core's and server care's stayed in FlaVR Bot
     assert names == ["calendar", "collab", "community", "friend", "group", "host", "live", "me", "pings", "schedule", "server", "setup", "status", "talent"]
     me = next(c for c in bot.tree.get_commands() if c.name == "me")
-    assert sorted(c.name for c in me.commands) == ["hide", "main", "posts", "promo", "schedule", "share", "signoff", "unschedule", "x"]
+    assert sorted(c.name for c in me.commands) == ["hide", "main", "posts", "promo", "schedule", "schedule-picture", "schedule-picture-off", "share", "signoff", "unschedule", "x"]
     friend = next(c for c in bot.tree.get_commands() if c.name == "friend")
     assert sorted(c.name for c in friend.commands) == ["add", "drop", "edit", "game", "games", "group", "hide", "import",
                                                        "list", "main", "promo", "remove", "schedule", "signoff", "unschedule", "x"]

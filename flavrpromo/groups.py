@@ -5,7 +5,7 @@ keyed by the group's key (a short lower-case slug of its name, e.g. "Art Pals" â
 
 Saved in the database (kv ``groups``): {key: {"name": shown name, "colour": "#rrggbb"}} for the
 custom groups only (plus, for any group, what the website's dashboard set: "blurb", and the group page
-extras of 2026-12-03 "discord" / "mascot_name" / "mascot_lines" / "mascot_picture", see ``update``); the built-in three are in DEFAULTS and can't be removed (their colour and name
+extras of 2026-12-03 "discord" / "mascot_name" / "mascot_lines" / "mascot_picture" / "scheme", see ``update``); the built-in three are in DEFAULTS and can't be removed (their colour and name
 can be changed). Removing a custom group moves its people to Friends.
 
 Per server (many servers, 2026-12-03): kv ``groups`` is each server's own (flavrpromo/store.py), so the
@@ -67,10 +67,10 @@ def _saved() -> Dict[str, Dict[str, str]]:
 
 
 def all_groups() -> Dict[str, Dict[str, Any]]:
-    """{key: {name, colour, blurb, discord, mascot_name, mascot_lines, mascot_picture, builtin}} in order:
+    """{key: {name, colour, blurb, discord, mascot_name, mascot_lines, mascot_picture, scheme, builtin}} in order:
     FlaVR, Friends, then custom ones by name. ``blurb`` is the short text the website shows under the
     group's name ("" = none); ``discord`` / ``mascot_*`` are the website group page's "Join our Discord"
-    invite link and mascot (EXTRAS). All of them are set on the website's dashboard
+    invite link and mascot, ``scheme`` its colour scheme on the website (EXTRAS). All of them are set on the website's dashboard
     (flavrpromo/sitelink.py) and only sent back to the website."""
     saved = _saved()
     out: Dict[str, Dict[str, Any]] = {}
@@ -141,7 +141,10 @@ BLURB_MAX = 300             # letters; the website's limit too (vtuberhq/sitedat
 # The website group page extras (2026-12-03), set on the website's dashboard and only sent back there
 # (flavrpromo/sitelink.py checks them before ``update``). Limits = the website's (vtuberhq/sitedata.py
 # MASCOT_NAME_MAX, MASCOT_LINE_MAX, MAX_MASCOT_LINES, INVITE_RE): keep them in step.
-EXTRAS: Dict[str, Any] = {"discord": "", "mascot_name": "", "mascot_lines": [], "mascot_picture": ""}
+# "scheme" (2026-12-03): the group's own colour scheme on its website pages (vtuberhq-site
+# vtuberhq/themes.py keys, the same names as this bot's article schemes in flavrpromo/schemes.py, e.g.
+# "ocean"; "" = the website's own). The bot doesn't use it itself; sitelink.SCHEME_RE checks its shape.
+EXTRAS: Dict[str, Any] = {"discord": "", "mascot_name": "", "mascot_lines": [], "mascot_picture": "", "scheme": ""}
 MASCOT_NAME_MAX = 40        # letters
 MASCOT_LINE_MAX = 140       # letters per speech bubble line
 MAX_MASCOT_LINES = 12

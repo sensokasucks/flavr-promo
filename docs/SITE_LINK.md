@@ -6,7 +6,7 @@ talent also carries their channels, X handle, own links, sign-off lines, most-st
 on now, this week's planned streams (platform schedules and /friend schedule times, collabs marked)
 and last week's finished ones (with VOD links), plus the bot's TZ. Changes people make on the website
 (a group's name, blurb or colour, its "Join our Discord" invite link and its mascot's name, lines and
-picture; a talent's name, tagline, bio, X handle, X posts box on/off, own
+picture, its colour scheme on the website (kept only to send back, vtuberhq-site docs/THEMES.md); a talent's name, tagline, bio, X handle, X posts box on/off, own
 links and sign-off lines; promos added, removed or hidden; the talent's picture, banner and weekly
 schedule picture; a manager hiding a talent's change, which comes back as an ordinary change putting
 the old values back; a manager linking a talent to a Discord account, by id or with an invite link) come
@@ -37,6 +37,20 @@ gallery pictures. Zips are kept for good for now (how long to keep them is still
 nightly backup packs them like the rest of `DATA_DIR`. Code: `flavrpromo/archive.py`. The website's
 side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
 step).
+
+**Taking someone out of the archive (2026-12-03):**
+- When someone presses "Delete my sign-in data" on the website, the bot rewrites every old zip with their Discord id and Discord name taken out. Who-made-it becomes `(removed)`.
+- The changes themselves stay, the same as in the website's own page histories.
+- Later zips leave them out too, because their id is kept in kv `site_forgotten`.
+- For someone who asks you by email or in Discord, `/server forget-archive user:<their id>` does the same by hand.
+- Code: `SiteArchive.forget` in `flavrpromo/archive.py`.
+
+**Schedule picture from Discord (2026-12-03):** `/me schedule-picture picture:<file>` sets the same weekly
+schedule picture as the website's upload (this week, or next week from Friday on, or pick `week`).
+- The bot keeps the file in `DATA_DIR/site_pictures`.
+- The next round sends it to the website, which re-saves it like any upload.
+- `/me schedule-picture-off` takes it off.
+- Only works while the website link is on.
 
 * **Home always starts the connection.** The website never calls your PC; no port opens on the router.
 * Every request is signed with `SITE_SYNC_KEY`, a long random word both sides share. Without it the

@@ -23,8 +23,15 @@ Sending back (``SiteArchive.wiki_versions``): when the website has fewer archive
 zips hold (a new Nanode, a lost volume), the link sends them all back (POST /api/sync/archive/return,
 the website keeps only the ones it lacks) with their gallery pictures.
 
-Kept for good for now (the plan's proposal: text forever, pictures 1 year; the owner hasn't decided,
-and a "remove one person from old zips" tool is not built). DATA_DIR/site_archive is packed by the
+Kept for good for now (the plan's proposal: text forever, pictures 1 year; the owner hasn't decided).
+
+Removing one person (``SiteArchive.forget``, 2026-12-03): when someone presses "Delete my sign-in data"
+on the website, the website lists their Discord id in its next GET /api/sync/edits answer ("forget"),
+SiteLink.tick calls ``forget``, and every old zip is rewritten with that id and their Discord name taken
+out (who-made-it fields become ``REMOVED``; the changes themselves, a talent's wiki text and pictures,
+stay, the same as on the website, whose page histories keep the changes but not the person). The id goes
+on kv "site_forgotten" too, so zips written later are cleaned the same way (``write`` takes
+``forgotten``). The owner can do the same by hand for a removal request: /server forget-archive. DATA_DIR/site_archive is packed by the
 nightly backup like the rest of DATA_DIR (flavrpromo/backup.py SKIP_DIRS doesn't list it).
 
 Who calls it: flavrpromo/sitelink.py (``SiteLink``, Discord half), made by flavrpromo/__main__.py.
@@ -41,7 +48,7 @@ import re
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger("flavrpromo.archive")
@@ -51,6 +58,32 @@ ARCHIVE_HOURS = (0, 6, 12, 18)
 PICTURE_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 ZIP_RE = re.compile(r"^site-\d{4}-\d{2}-\d{2}_\d{4}(-\d+)?\.zip$")
+SNOWFLAKE_RE = re.compile(r"^[0-9]{15,21}$")      # a Discord id
+# what a removed person's name becomes in the zips (``scrub``)
+REMOVED = "(removed)"
+# who-made-it fields in the website's rows (edits, pictures, wiki versions; vtuberhq-site docs/SYNC.md
+# "The archive"): id field -> its name field ("" = none). Keep in step with what the website sends.
+WHO_FIELDS = {"by": "by_name", "hidden_by": "hidden_name", "by_id": "by_name", "discord_id": "", "used_by": ""}
+
+
+def scrub(value: Any, ids: frozenset) -> Any:
+    """``value`` (one row of the website's archive answer, or index.json) with every Discord id in
+    ``ids`` taken out: an id field (WHO_FIELDS) holding one becomes "" and its name field REMOVED, and
+    any other text that IS one of the ids becomes "" (a talent_link change's data, for example).
+    Nested lists and objects are cleaned the same way. Used by SiteArchive.write and forget."""
+    if isinstance(value, list):
+        return [scrub(v, ids) for v in value]
+    if isinstance(value, str):
+        return "" if value in ids else value
+    if not isinstance(value, dict):
+        return value
+    out = {k: scrub(v, ids) for k, v in value.items()}
+    for id_field, name_field in WHO_FIELDS.items():
+        if str(value.get(id_field, "")) in ids:
+            out[id_field] = ""
+            if name_field and name_field in out:
+                out[name_field] = REMOVED
+    return out
 
 
 def next_slot(now: float, tz: ZoneInfo) -> float:
@@ -99,11 +132,15 @@ class SiteArchive:
         return sorted(p for p in self.folder.glob("site-*.zip") if ZIP_RE.match(p.name))
 
     def write(self, batch: Dict[str, List[Dict[str, Any]]], pictures: Dict[str, bytes], site: str,
-              now: Optional[float] = None, tz: Optional[ZoneInfo] = None) -> Path:
+              now: Optional[float] = None, tz: Optional[ZoneInfo] = None, forgotten: Iterable[str] = ()) -> Path:
         """Write one zip with ``batch`` (the website's archive answer: edits, pictures, wiki, already
         checked by SiteLink) and the picture files in ``pictures`` ({name: bytes}; a picture whose file
         couldn't be fetched is left out of the zip and out of the ack). Written to a side file, read back
-        and checked (``check``), then renamed into place. Raises on any problem (nothing is acked then)."""
+        and checked (``check``), then renamed into place. Raises on any problem (nothing is acked then).
+        ``forgotten``: Discord ids of people removed earlier (kv site_forgotten), taken out first (``scrub``)."""
+        ids = frozenset(forgotten)
+        if ids:
+            batch = {k: scrub(v, ids) for k, v in batch.items()}
         now = time.time() if now is None else now
         stamp = _dt.datetime.fromtimestamp(now, tz or _dt.timezone.utc).strftime("%Y-%m-%d_%H%M")
         target = self.folder / f"site-{stamp}.zip"
@@ -134,6 +171,57 @@ class SiteArchive:
         self.check(part, len(index["wiki"]) + len(index["edits"]) + len(index["pictures"]))
         part.replace(target)
         return target
+
+    def forget(self, discord_id: str) -> Dict[str, int]:
+        """Take one person out of every zip (see the top of this file): their Discord id and name in the
+        index, the changes, the wiki versions (both the .json and the readable .txt, made again from the
+        cleaned .json) and the picture list. Each changed zip is written to a side file, read back and
+        checked, then put in place of the old one; a zip that doesn't hold them is left as it is.
+        Returns {"zips": zips changed, "files": files inside them changed}. Raises ValueError for
+        something that isn't a Discord id. Called by SiteLink.tick (the website's "forget" list) and
+        /server forget-archive (flavrpromo/bot.py)."""
+        if not SNOWFLAKE_RE.match(discord_id or ""):
+            raise ValueError("not a Discord id")
+        ids = frozenset({discord_id})
+        zips = files = 0
+        for path in self.files():
+            try:
+                with zipfile.ZipFile(path) as z:
+                    entries = [(info, z.read(info.filename)) for info in z.infolist()]
+            except (OSError, zipfile.BadZipFile) as err:
+                log.warning("Website archive %s can't be read, so it wasn't cleaned: %s", path.name, err)
+                continue
+            if not any(discord_id.encode() in data for _info, data in entries):
+                continue                                    # they aren't in this zip at all
+            # first the .json files (cleaned), then the wiki .txt next to each changed version made again
+            new: Dict[str, bytes] = {}
+            for info, data in entries:
+                if not info.filename.endswith(".json"):
+                    continue
+                try:
+                    before = json.loads(data)
+                except ValueError:
+                    continue
+                clean = scrub(before, ids)
+                if clean != before:
+                    new[info.filename] = json.dumps(clean, ensure_ascii=False, indent=1).encode()
+                    if info.filename.startswith("wiki/"):
+                        new[info.filename[:-5] + ".txt"] = page_text(clean).encode()
+            changed = len(new)
+            out = [(info, new.get(info.filename, data)) for info, data in entries]
+            if not changed:
+                continue
+            index = json.loads(dict((i.filename, d) for i, d in out)["index.json"])
+            part = path.with_suffix(".part")
+            with zipfile.ZipFile(part, "w", zipfile.ZIP_DEFLATED) as z:
+                for info, data in out:
+                    z.writestr(info, data, compress_type=info.compress_type)
+            self.check(part, len(index["wiki"]) + len(index["edits"]) + len(index["pictures"]))
+            part.replace(path)
+            zips += 1
+            files += changed
+        log.info("Website archive: Discord id %s taken out of %d zip(s)", discord_id, zips)
+        return {"zips": zips, "files": files}
 
     @staticmethod
     def check(path: Path, items: int) -> None:

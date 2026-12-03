@@ -16,8 +16,9 @@ What a talent channel gets, once /talent channel picks it:
 
 Linking a Discord account (/talent link) lets that person run /me: their own weekly times, main
 platform, X handle, calendar hide (vacation), where their go-live cards go, their own share
-text, their sign-off lines (/me signoff, flavrpromo/signoff.py) and their merch & sponsors (/me promo,
-flavrpromo/merch.py). /me only ever touches the linked person; groups and server settings stay with the owner and
+text, their sign-off lines (/me signoff, flavrpromo/signoff.py), their merch & sponsors (/me promo,
+flavrpromo/merch.py) and their weekly schedule picture on the website (/me schedule-picture,
+flavrpromo/sitelink.py set_schedule_picture). /me only ever touches the linked person; groups and server settings stay with the owner and
 Manage Server (who can do all of it with /talent and /friend).
 
 Saved: people.talent_channel / discord_user / live_group / live_own (flavrpromo/store.py), and in kv
@@ -365,6 +366,65 @@ def register(tree: app_commands.CommandTree, bot: Any,
         ok = await bot.calendar.share_person(p, week.value if week else 0, inter.user.id)
         await inter.followup.send("Sent to your DMs." if ok else "Couldn't DM you. Discord → this server → Privacy "
                                   "Settings → allow direct messages.", ephemeral=True)
+
+    # /me schedule-picture: this week's (or next week's) schedule picture on the website, the same as
+    # the website's own upload (owner 2026-12-03). Works only with the website link on (SITE_URL +
+    # SITE_SYNC_KEY): the picture is kept in DATA_DIR/site_pictures and goes to the website with the next
+    # push (flavrpromo/sitelink.py set_schedule_picture has the details).
+    week_choices = [app_commands.Choice(name="This week", value=0), app_commands.Choice(name="Next week", value=1)]
+
+    def site_copies() -> Optional[Any]:
+        from pathlib import Path
+        from . import sitelink
+        if not sitelink.SiteLink.on(bot.settings):
+            return None
+        return sitelink.PictureCopies(Path(bot.settings.data_dir) / "site_pictures")
+
+    @me.command(name="schedule-picture", description="Put your weekly schedule picture on your website page")
+    @app_commands.choices(week=week_choices)
+    @app_commands.describe(picture="PNG, JPEG, WebP or GIF, up to 8 MB",
+                           week="Which week it's for (Friday and Saturday default to next week)")
+    async def me_schedule_picture(inter: discord.Interaction, picture: discord.Attachment,
+                                  week: Optional[app_commands.Choice[int]] = None):
+        from zoneinfo import ZoneInfo
+        from . import sitelink
+        p = await mine(inter)
+        if not p:
+            return
+        copies = site_copies()
+        if copies is None:
+            await say(inter, "This bot isn't connected to the website, so there's nowhere to show it.")
+            return
+        if picture.size > sitelink.MAX_PICTURE:
+            await say(inter, f"That picture is over {sitelink.MAX_PICTURE // (1024 * 1024)} MB.")
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            data = await picture.read()
+            _name, wk = sitelink.set_schedule_picture(store, copies, p["id"], data, week.value if week else None,
+                                                     ZoneInfo(bot.settings.timezone))
+        except sitelink.Refused as why:
+            await inter.followup.send(str(why), ephemeral=True)
+            return
+        except discord.HTTPException:
+            await inter.followup.send("Couldn't download that picture from Discord. Try again.", ephemeral=True)
+            return
+        start = wk["start"]
+        log.info("Schedule picture for %s from Discord (week of %s)", p["name"], start)
+        await inter.followup.send(
+            f"Your schedule picture for the week of {start:%b} {start.day} is saved. It shows on your website "
+            "page within a few minutes, until the night of the Sunday after that week.", ephemeral=True)
+
+    @me.command(name="schedule-picture-off", description="Take your weekly schedule picture off your website page")
+    async def me_schedule_picture_off(inter: discord.Interaction):
+        p = await mine(inter)
+        if not p:
+            return
+        if not p.get("schedule_pic"):
+            await say(inter, "You have no schedule picture on the website.")
+            return
+        store.set_pictures(p["id"], schedule_pic="", schedule_until=0)
+        await say(inter, "Your schedule picture is off your website page (within a few minutes).")
 
     tree.add_command(me)
 
