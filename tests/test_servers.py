@@ -441,7 +441,7 @@ async def test_server_move_command_and_waiting_server():
     """/server move exists, and the server it names is one the bot may sit in before GUILD_ID changes."""
     bot, store = make_bot()[:2]
     server = next(c for c in bot.tree.get_commands() if c.name == "server")
-    assert sorted(c.name for c in server.commands) == ["allow", "list", "move", "remove"]
+    assert sorted(c.name for c in server.commands) == ["allow", "forget-archive", "list", "move", "remove"]
     assert bot.moving_to() == 0
     store.put(Store.MOVE_KEY, {"to": 424242})
     assert bot.moving_to() == 424242

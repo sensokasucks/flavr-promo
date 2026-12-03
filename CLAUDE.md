@@ -59,5 +59,7 @@ Rules
   DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive".
+  A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new
+  who-made-it field in the website's rows goes in `archive.WHO_FIELDS`.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

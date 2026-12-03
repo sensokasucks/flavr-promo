@@ -31,6 +31,20 @@ nightly backup packs them like the rest of `DATA_DIR`. Code: `flavrpromo/archive
 side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
 step).
 
+**Taking someone out of the archive (2026-12-03):**
+- When someone presses "Delete my sign-in data" on the website, the bot rewrites every old zip with their Discord id and Discord name taken out. Who-made-it becomes `(removed)`.
+- The changes themselves stay, the same as in the website's own page histories.
+- Later zips leave them out too, because their id is kept in kv `site_forgotten`.
+- For someone who asks you by email or in Discord, `/server forget-archive user:<their id>` does the same by hand.
+- Code: `SiteArchive.forget` in `flavrpromo/archive.py`.
+
+**Schedule picture from Discord (2026-12-03):** `/me schedule-picture picture:<file>` sets the same weekly
+schedule picture as the website's upload (this week, or next week from Friday on, or pick `week`).
+- The bot keeps the file in `DATA_DIR/site_pictures`.
+- The next round sends it to the website, which re-saves it like any upload.
+- `/me schedule-picture-off` takes it off.
+- Only works while the website link is on.
+
 * **Home always starts the connection.** The website never calls your PC; no port opens on the router.
 * Every request is signed with `SITE_SYNC_KEY`, a long random word both sides share. Without it the
   website refuses the request; with an old timestamp too (5 minutes).
