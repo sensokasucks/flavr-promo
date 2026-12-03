@@ -23,7 +23,7 @@ import aiohttp
 import discord
 
 from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, settings_page, tall_page
-from .backup import Backups
+from .backup import Backups, restore_pending
 from .bot import PromoBot
 from .calendar_post import CalendarPoster
 from .import_old import maybe_import
@@ -52,6 +52,14 @@ async def main() -> int:
     if not s.discord_token or not s.owner_id:
         return 2                # nothing works without these; the log says what to set
     db_path = Path(s.data_dir) / DB_NAME
+    # A restore asked for on the Backups page (flavrpromo/backup_page.py): done here, before anything has
+    # the database open. The outcome is shown on that page; a failed one leaves the data as it was.
+    restored = restore_pending(s.data_dir, s.backup_dir, s.backup_passphrase)
+    if restored:
+        if restored.get("ok"):
+            log.info("Restored the backup %s (what was here before is in %s)", restored.get("file"), restored.get("aside"))
+        else:
+            log.error("The restore of %s failed, starting on the data that was here: %s", restored.get("file"), restored.get("error"))
     try:
         maybe_import(db_path, Path(s.import_dir))     # first start only: FlaVR Bot's calendar data
     except Exception:
@@ -90,6 +98,9 @@ async def main() -> int:
         # directly (not through the pings switches or quiet hours: a missing backup should be heard of)
         backups = Backups(store, s.data_dir, s.backup_dir, s.backup_passphrase, keep=s.backup_keep,
                           hour=s.backup_hour, tz=s.timezone, notify=send)
+        # the page's Restore button stops the bot this way; Docker ("restart: unless-stopped") starts it
+        # again and the restore runs at the top of main()
+        backups.restart = bot.close
         if not s.backup_passphrase:
             log.warning("BACKUP_PASSPHRASE is empty: backups are not locked and leave out the stack's settings "
                         "(tokens, keys). Set it to get a backup a new machine can be rebuilt from (docs/BACKUP.md).")

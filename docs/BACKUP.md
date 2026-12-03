@@ -54,7 +54,28 @@ docker exec -it flavr-promo python -m flavrpromo.backup verify /backup/flavr-pro
 docker exec -it flavr-promo python -m flavrpromo.backup pack
 ```
 
-## 4. Moving day (new hardware, or after a wipe)
+## 4. Download, upload and restore on the Backups page
+
+Bot → Backups (`http://<this PC>:3871/settings/backup`) does the everyday jobs without a terminal:
+
+- **Download** next to a file saves it to the computer you are browsing from. A locked file stays
+  locked, so it is safe to keep on a USB stick or in cloud storage.
+- **Upload a backup** puts a file from your computer into the backup folder. It is opened and checked
+  first; a file that is damaged, or locked with a passphrase other than the stack's
+  `BACKUP_PASSPHRASE`, is not kept.
+- **Restore** swaps what the bot has now for that file. Tick "replace what the bot has now", press
+  **Restore**, and wait about half a minute: the bot checks the file, restarts itself, unpacks while
+  nothing is open, and the page comes back saying how it went. What the bot had before is moved to
+  `replaced-<date>/` in the data volume, never deleted (delete those folders yourself once you are
+  sure). A file that fails its check changes nothing.
+
+The restart relies on the stack's `restart: unless-stopped`. If the page says the bot hasn't come
+back, start the container in Portainer; the restore runs when it starts.
+
+There is no password on these pages (home network only, like the rest of port 3871), so anyone on
+your home network could restore an old backup. Never forward port 3871.
+
+## 5. Moving day (new hardware, or after a wipe)
 
 Only one machine may run the bot at a time: a Discord bot token can only be connected once.
 
@@ -65,20 +86,17 @@ Only one machine may run the bot at a time: a Discord bot token can only be conn
 3. Note two stack settings that are not inside the backup, because they are about folders on the
    machine: `BACKUP_FOLDER` and `IMPORT_DIR`.
 
-**On the new machine:**
+**On the new machine, with the Backups page (the easy way):**
 
 1. Install Docker and Portainer, and mount the backup folder as in part 2.
-2. Portainer → Stacks → Add stack → Repository, as in [PORTAINER.md](PORTAINER.md), but leave
-   `DISCORD_TOKEN` **empty** for now and deploy. This builds the image and makes the empty data
-   volume. The bot can't start without a token (the log says so), so stop the stack once the build is done.
-3. In the terminal, unpack (it asks for the passphrase):
-   ```bash
-   docker run --rm -it -v flavr-promo_flavr-promo-data:/data -v /mnt/flavr-backups:/backup \
-     flavr-promo:latest python -m flavrpromo.backup unpack /backup/flavr-promo-<date>.fpb
-   ```
-   It checks the file first and says how many people, channels and streams came back.
-4. Show the settings that were inside, and paste them into the stack's Environment variables
-   (Advanced mode). Add `BACKUP_FOLDER` (and `IMPORT_DIR` if you used it):
+2. Portainer → Stacks → Add stack → Repository, as in [PORTAINER.md](PORTAINER.md). Fill in only
+   `DISCORD_TOKEN`, `OWNER_ID` and `BACKUP_PASSPHRASE` (the same passphrase as before) and deploy.
+   The bot starts with nothing in it.
+3. Open `http://<new PC>:3871/settings/backup`. If the file isn't in the list yet, **Upload** it.
+   Tick the box and press **Restore**; the page comes back with how many people, channels and
+   streams returned.
+4. Show the rest of the settings that were inside the backup, and paste them into the stack's
+   Environment variables (Advanced mode). Add `BACKUP_FOLDER` (and `IMPORT_DIR` if you used it):
    ```bash
    docker run --rm -v flavr-promo_flavr-promo-data:/data flavr-promo:latest cat /data/restored-settings.env
    ```
@@ -89,6 +107,15 @@ Only one machine may run the bot at a time: a Discord bot token can only be conn
 5. **Update the stack.** Check: the bot is online in Discord, `/live` answers, and the Backups page
    shows a fresh backup after you press **Pack up now**.
 6. Only now wipe the old machine.
+
+**Without the page** (the bot won't start, or you prefer the terminal): deploy the stack with
+`DISCORD_TOKEN` empty so only the image and the empty data volume are made, stop it, then unpack (it
+asks for the passphrase) and carry on from step 4 above:
+
+```bash
+docker run --rm -it -v flavr-promo_flavr-promo-data:/data -v /mnt/flavr-backups:/backup \
+  flavr-promo:latest python -m flavrpromo.backup unpack /backup/flavr-promo-<date>.fpb
+```
 
 `unpack` refuses a data folder that already has a database. `--force` moves what is there into
 `replaced-<date>/` first (nothing is deleted).

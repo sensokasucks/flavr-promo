@@ -7,6 +7,8 @@ import pytest
 
 from flavrpromo import backup, backup_page
 from flavrpromo.backup import BackupError, Backups
+from pathlib import Path
+
 from flavrpromo.store import Store
 
 ENV = {"DISCORD_TOKEN": "tok-secret", "OWNER_ID": "7", "TZ": "America/New_York", "NOT_A_SETTING": "x"}
@@ -258,3 +260,94 @@ async def test_backup_page_shows_status_and_packs(tmp_path):
     b.passphrase = "pw"
     page = backup_page.page(b)
     assert "Locked with your passphrase" in page and "pw" not in page.split("Locked with your passphrase")[1][:40]
+
+
+# ── download, upload and restore from the page ───────────────────────────
+
+def test_safe_name_only_lets_pack_up_names_through():
+    assert backup.safe_name("flavr-promo-2026-12-03-040000.fpb") == "flavr-promo-2026-12-03-040000.fpb"
+    for bad in ("../flavr-promo-x.fpb", "flavr-promo-/../../etc/passwd.tar.gz", "flavr_promo.db", "", None,
+                "flavr-promo-a\\b.fpb", "flavr-promo-x.zip"):
+        assert backup.safe_name(bad) == ""
+
+
+def test_upload_name_goes_by_the_first_bytes():
+    assert backup.upload_name(b"FPB1....", "flavr-promo-2026-01-01-000000.fpb") == "flavr-promo-2026-01-01-000000.fpb"
+    # a renamed download ("backup (1).fpb"), or an ending that doesn't match what the file is
+    assert backup.upload_name(b"FPB1....", "backup (1).fpb", now=0).startswith("flavr-promo-uploaded-")
+    assert backup.upload_name(b"\x1f\x8b...", "flavr-promo-x.fpb", now=0).endswith(".tar.gz")
+    assert backup.upload_name(b"PK\x03\x04", "flavr-promo-x.fpb") == ""
+
+
+def test_restore_at_start_up_swaps_the_data_and_keeps_the_old(tmp_path):
+    data, s = data_folder(tmp_path)
+    out = backup.pack(data, tmp_path / "out", "pw", env=ENV)
+    s.add_person("Later Person", "friends")             # added after the pack-up: must be gone after
+    assert backup.restore_pending(data, tmp_path / "out", "pw") is None      # no note: nothing happens
+    backup.ask_restore(data, out.name)
+    res = backup.restore_pending(data, tmp_path / "out", "pw")
+    assert res["ok"] and res["file"] == out.name and res["counts"]["people"] == 2
+    assert not (data / backup.RESTORE_MARK).exists()
+    assert backup.restore_result(data)["ok"]
+    s2 = Store(data / backup.DB_NAME)
+    assert "Later Person" not in [p["name"] for p in s2.people()]
+    aside = Path(res["aside"])
+    assert aside.name.startswith("replaced-") and (aside / backup.DB_NAME).is_file()
+    # neither the moved-aside data nor the restore notes go into the next pack-up
+    again = names(backup.pack(data, tmp_path / "out2", "pw", env=ENV), "pw")
+    assert not any("replaced-" in n or "restore-" in n for n in again)
+
+
+def test_failed_restore_changes_nothing_and_is_not_tried_again(tmp_path):
+    data, s = data_folder(tmp_path)
+    out = backup.pack(data, tmp_path / "out", "pw", env=ENV)
+    before = (data / backup.DB_NAME).read_bytes()
+    backup.ask_restore(data, out.name)
+    res = backup.restore_pending(data, tmp_path / "out", "wrong")
+    assert not res["ok"] and res["error"]
+    assert (data / backup.DB_NAME).read_bytes() == before and not list(data.glob("replaced-*"))
+    assert backup.restore_pending(data, tmp_path / "out", "pw") is None      # the note is gone
+    assert "didn't happen" in backup_page.page(Backups(s, data, tmp_path / "out", "pw"))
+
+
+async def test_page_download_upload_and_restore(tmp_path):
+    from aiohttp import FormData, web
+    from aiohttp.test_utils import TestClient, TestServer
+    data, s = data_folder(tmp_path)
+    made = backup.pack(data, tmp_path / "made", "pw", env=ENV)
+    b = Backups(s, data, tmp_path / "out", "pw", clock=lambda: 1_800_000_000.0)
+    stopped = []
+
+    async def restart():
+        stopped.append(True)
+    b.restart = restart
+    app = web.Application(client_max_size=1024)         # uploads must not depend on the form limit
+    backup_page.add_routes(app, b)
+    async with TestClient(TestServer(app)) as client:
+        # upload: kept under its own name after the check
+        form = FormData()
+        form.add_field("file", made.read_bytes(), filename=made.name)
+        html = await (await client.post("/settings/backup/upload", data=form)).text()
+        assert "Uploaded and checked" in html and (tmp_path / "out" / made.name).is_file()
+        # a second copy, junk and a file locked with another passphrase are not kept
+        for body, fname, say in ((made.read_bytes(), made.name, "already"), (b"hello there", "x.fpb", "isn&#x27;t a FlaVR Promo backup"),
+                                 (backup.pack(data, tmp_path / "other", "other-pw", env=ENV, now=1_700_000_000).read_bytes(),
+                                  "flavr-promo-other.fpb", "wasn&#x27;t kept")):
+            form = FormData()
+            form.add_field("file", body, filename=fname)
+            html = await (await client.post("/settings/backup/upload", data=form)).text()
+            assert say in html, html[-600:]
+        assert [p.name for p in (tmp_path / "out").iterdir()] == [made.name]     # no left-over upload files
+        # download: the same bytes; names that aren't pack-ups are not served
+        r = await client.get(f"/settings/backup/file/{made.name}")
+        assert r.status == 200 and await r.read() == made.read_bytes()
+        assert "attachment" in r.headers["Content-Disposition"]
+        assert (await client.get("/settings/backup/file/flavr_promo.db")).status == 404
+        assert (await client.get("/settings/backup/file/..%2Fdata%2Fflavr_promo.db")).status == 404
+        # restore: needs the tick; then the note is left and the bot is told to stop
+        html = await (await client.post("/settings/backup", data={"action": "restore", "file": made.name})).text()
+        assert "tick the box" in html and not (data / backup.RESTORE_MARK).exists()
+        html = await (await client.post("/settings/backup", data={"action": "restore", "file": made.name, "sure": "1"})).text()
+        assert "Restoring" in html and (data / backup.RESTORE_MARK).is_file()
+        await asyncio.sleep(1.2)
+        assert stopped == [True]

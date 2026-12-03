@@ -23,7 +23,9 @@ Who uses it
     BACKUP_DIR (/backup in Docker, a volume or a folder on another PC: docs/BACKUP.md), checks the new
     file by opening it again (``verify``), keeps the newest BACKUP_KEEP and removes older ones. A
     failed or missed night DMs the owner. The last result is kv "backup_last".
-  * The Backups page (flavrpromo/backup_page.py): the same, on a button.
+  * The Backups page (flavrpromo/backup_page.py): the same, on a button. It also downloads a file,
+    takes one as an upload (checked before it is kept) and restores one: ``Backups.ask_restore``
+    leaves a note, the bot stops, Docker starts it again and ``restore_pending`` unpacks at start-up.
   * By hand, also on a machine where the bot isn't running:
         python -m flavrpromo.backup pack   [--out FOLDER]
         python -m flavrpromo.backup verify FILE
@@ -76,6 +78,15 @@ PIECE = 1024 * 1024                     # bytes of archive per locked piece
 SKIP_DIRS = ("cache", "backups")
 # files next to the database that belong to the LIVE database, or are half-finished work
 SKIP_SUFFIXES = ("-wal", "-shm", "-journal", ".importing", ".tmp")
+# Restore from the Backups page (flavrpromo/backup_page.py). The running bot can't swap its own open
+# database, so the page only leaves a note (RESTORE_MARK) in DATA_DIR and stops the bot; Docker starts
+# it again and ``restore_pending`` (called by flavrpromo/__main__.py BEFORE the database is opened)
+# unpacks the chosen file and leaves what happened in RESTORE_RESULT for the page to show.
+RESTORE_MARK = "restore-pending.json"   # {"file": "<pack-up name in BACKUP_DIR>", "asked_at": unix seconds}
+RESTORE_RESULT = "restore-result.json"  # {"ok", "file", "at", "counts" | "error", "settings_file", "aside"}
+# files in DATA_DIR that are notes about a restore, never packed (the two above + restored-settings.env)
+SKIP_PREFIXES = ("restore-", "restored-settings")
+UPLOAD_MAX = 4 * 1024 ** 3              # bytes: the biggest file the Backups page takes as an upload
 OVERDUE_HOURS = 26                      # no good backup for this long at start-up = make one soon
 START_DELAY = 300                       # seconds after start-up before an overdue backup runs (let the bot settle)
 
@@ -176,9 +187,10 @@ def _other_files(data_dir: Path) -> List[Path]:
     out = []
     for p in sorted(data_dir.rglob("*")):
         rel = p.relative_to(data_dir)
-        if not p.is_file() or p.is_symlink() or rel.parts[0] in SKIP_DIRS:
+        # replaced-<date>/: what a restore moved aside (``unpack``); old data, not part of the bot's state
+        if not p.is_file() or p.is_symlink() or rel.parts[0] in SKIP_DIRS or rel.parts[0].startswith("replaced-"):
             continue
-        if rel.name == DB_NAME and len(rel.parts) == 1 or p.name.endswith(SKIP_SUFFIXES) or p.name.startswith("restored-settings"):
+        if rel.name == DB_NAME and len(rel.parts) == 1 or p.name.endswith(SKIP_SUFFIXES) or p.name.startswith(SKIP_PREFIXES):
             continue
         out.append(p)
     return out
@@ -302,7 +314,8 @@ def unpack(pack_path: Path | str, data_dir: Path | str, passphrase: str = "", fo
     running on that folder. A folder that already has a database is refused unless ``force``; then what
     is there is moved aside to DATA_DIR/replaced-<date>/ first, never deleted. The settings of a locked
     pack-up are written to DATA_DIR/restored-settings.env (owner-only file) for pasting into Portainer.
-    Returns the manifest with "settings_file" (a path, or "")."""
+    Returns the manifest with "settings_file" (a path, or "") and, when something was moved aside,
+    "aside" (that folder)."""
     data_dir = Path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".unpacking-", dir=data_dir) as tmp:
@@ -315,8 +328,10 @@ def unpack(pack_path: Path | str, data_dir: Path | str, passphrase: str = "", fo
             aside = data_dir / f"replaced-{time.strftime('%Y-%m-%d-%H%M%S')}"
             aside.mkdir()
             for p in list(data_dir.iterdir()):
-                if p.name not in SKIP_DIRS and p != aside and p != Path(tmp) and not p.name.startswith("replaced-"):
+                if (p.name not in SKIP_DIRS and p != aside and p != Path(tmp)
+                        and not p.name.startswith("replaced-") and not p.name.startswith(SKIP_PREFIXES)):
                     p.rename(aside / p.name)
+            manifest["aside"] = str(aside)
         if src.is_dir():
             for p in sorted(src.rglob("*")):
                 if p.is_file():
@@ -331,6 +346,79 @@ def unpack(pack_path: Path | str, data_dir: Path | str, passphrase: str = "", fo
             os.chmod(dest, 0o600)
             manifest["settings_file"] = str(dest)
     return manifest
+
+
+def safe_name(name: Any) -> str:
+    """``name`` if it is a plain pack-up file name ("flavr-promo-....fpb" / ".tar.gz", no folders in it),
+    else "". Everything the Backups page takes from a browser (download, restore, upload names) goes
+    through this, so a request can never reach a file outside BACKUP_DIR."""
+    name = str(name or "")
+    ok = (name.startswith(PREFIX) and name.endswith((LOCKED, PLAIN)) and name == os.path.basename(name)
+          and "\\" not in name and "\x00" not in name and len(name) <= 120)
+    return name if ok else ""
+
+
+def upload_name(first_bytes: bytes, given: Any = "", now: Optional[float] = None) -> str:
+    """The name an uploaded pack-up is kept under: its own name when that is a proper one (so the date
+    in it still sorts the list), else "flavr-promo-uploaded-<date>" with the ending its first bytes
+    call for (MAGIC = locked, gzip's 1f 8b = plain). "" = not a pack-up at all."""
+    ext = LOCKED if first_bytes.startswith(MAGIC) else PLAIN if first_bytes.startswith(b"\x1f\x8b") else ""
+    if not ext:
+        return ""
+    name = safe_name(given)
+    if name and name.endswith(ext):
+        return name
+    return f"{PREFIX}uploaded-{time.strftime('%Y-%m-%d-%H%M%S', time.localtime(now))}{ext}"
+
+
+def ask_restore(data_dir: Path | str, name: str, now: Optional[float] = None) -> None:
+    """Leave the note that makes the NEXT start-up unpack ``name`` (a file in BACKUP_DIR). Called by the
+    Backups page's Restore button, which then stops the bot so Docker starts it again."""
+    mark = Path(data_dir) / RESTORE_MARK
+    mark.write_text(json.dumps({"file": name, "asked_at": time.time() if now is None else now}), "utf-8")
+
+
+def restore_result(data_dir: Path | str) -> Dict[str, Any]:
+    """What the last restore from the page did (RESTORE_RESULT), or {} when there was none."""
+    try:
+        return dict(json.loads((Path(data_dir) / RESTORE_RESULT).read_text("utf-8")))
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def restore_pending(data_dir: Path | str, out_dir: Path | str, passphrase: str = "") -> Optional[Dict[str, Any]]:
+    """Run a restore the Backups page asked for. flavrpromo/__main__.py calls this at start-up BEFORE it
+    opens the database (nothing else may have DATA_DIR's files open). No note = None, nothing happens.
+    Otherwise the note is removed FIRST (a restore that fails must not be tried on every start), the file
+    is checked and unpacked like ``unpack --force`` (what was there moves to DATA_DIR/replaced-<date>/),
+    and the outcome is written to RESTORE_RESULT and returned. A file that fails its check changes
+    nothing: the bot starts on the data it had."""
+    data_dir = Path(data_dir)
+    mark = data_dir / RESTORE_MARK
+    if not mark.is_file():
+        return None
+    try:
+        name = safe_name(json.loads(mark.read_text("utf-8")).get("file"))
+    except (OSError, ValueError, AttributeError):
+        name = ""
+    mark.unlink(missing_ok=True)
+    result: Dict[str, Any] = {"ok": False, "file": name, "at": time.time()}
+    try:
+        if not name:
+            raise BackupError("The restore note didn't name a backup file.")
+        m = unpack(Path(out_dir) / name, data_dir, passphrase, force=True)
+        result.update(ok=True, counts=m.get("counts") or {}, settings_file=m.get("settings_file") or "",
+                      aside=m.get("aside") or "")
+    except BackupError as e:
+        result["error"] = str(e)
+    except Exception as e:                      # a full disk and the like: say it, start on what is there
+        log.exception("Restore failed")
+        result["error"] = f"{type(e).__name__}: {e}"
+    try:
+        (data_dir / RESTORE_RESULT).write_text(json.dumps(result), "utf-8")
+    except OSError:
+        log.warning("Couldn't write %s", RESTORE_RESULT)
+    return result
 
 
 def listing(out_dir: Path | str) -> List[Dict[str, Any]]:
@@ -375,6 +463,21 @@ class Backups:
         self.passphrase, self.keep, self.hour = passphrase, max(1, int(keep)), int(hour) % 24
         self.tz, self.notify, self.clock = ZoneInfo(tz), notify, clock
         self._busy = asyncio.Lock()         # one pack-up at a time (the nightly run and the page's button)
+        # Stops the bot so Docker starts it again (the stack's "restart: unless-stopped"); set by
+        # flavrpromo/__main__.py. None (tests, a run outside Docker) = the Restore button only leaves its
+        # note and the page says to restart the bot by hand.
+        self.restart: Optional[Callable[[], Awaitable[None]]] = None
+
+    def ask_restore(self, name: str) -> str:
+        """The Backups page's Restore button: check ``name`` (a file in BACKUP_DIR) opens with the
+        stack's passphrase, then leave the note the next start-up acts on (``restore_pending``).
+        Returns the checked file's name; BackupError (nothing noted) when it is missing or fails."""
+        name = safe_name(name)
+        if not name:
+            raise BackupError("That isn't a backup file from the list.")
+        verify(self.out_dir / name, self.passphrase)
+        ask_restore(self.data_dir, name, self.clock())
+        return name
 
     def last(self) -> Dict[str, Any]:
         """The last run: {at, ok, file, size, error, counts} (kv "backup_last"); {} before the first."""

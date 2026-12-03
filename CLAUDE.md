@@ -29,5 +29,7 @@ Rules
   reading code takes a `server` argument (None = the home server, GUILD_ID).
 - Backups (`flavrpromo/backup.py`, docs/BACKUP.md): a new file or folder in DATA_DIR is packed unless
   it is in `SKIP_DIRS`; a new setting goes in `config.ENV_NAMES` so a locked backup carries it.
+  The Backups page's Restore never touches the open database: it leaves `restore-pending.json`, stops
+  the bot, and `restore_pending` unpacks at the top of `__main__.main()` before `Store` is opened.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).
