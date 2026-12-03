@@ -91,19 +91,8 @@ async def main() -> int:
         # the test stack (docs/TEST_STACK.md): a copy of the live bot's data names the live server as
         # home; the test bot lives in its own server, which takes over everything home followed
         log.info("Test stack: the copied data now belongs to the test server %s", s.guild_id)
-    elif not s.test_mode and s.guild_id and store.server != s.guild_id:
-        # The database remembers a different home server than GUILD_ID (one earlier start with a wrong
-        # GUILD_ID is enough). The slash commands go to GUILD_ID, so home has to be that server too,
-        # or every command there is refused as "not set up" (flavrpromo/bot.py gate).
-        old_home = store.server
-        if store.follow_guild_id(s.guild_id) == "moved":
-            log.warning("The home server was remembered as %s but GUILD_ID is %s. Home is now %s, and "
-                        "the streamer list and settings moved with it.", old_home, s.guild_id, s.guild_id)
-        else:
-            log.error("GUILD_ID is %s, but this bot's home server is %s and %s is already set up as one "
-                      "of its other servers, so nothing was changed. Commands in %s will say it isn't "
-                      "set up. Put GUILD_ID back to %s, or remove the other server first (/server remove).",
-                      s.guild_id, old_home, s.guild_id, s.guild_id, old_home)
+    else:
+        settle_home(store, s)
     groups.init(store)                      # custom groups (/group add) live in this database
     if does_data:
         folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)
@@ -325,6 +314,34 @@ async def run_data(s, store: Store, checkers, every, game_info: GameInfo) -> int
     finally:
         for t in tasks:
             t.cancel()
+
+
+def settle_home(store: Store, s) -> None:
+    """Make the home server the database remembers agree with GUILD_ID (``s.guild_id``). Called by main()
+    right after the Store opens, in both containers, never on the test stack (that one re-homes itself).
+    Two ways to differ: /server move was run for exactly this id (a real move: Store.move_home), or one
+    earlier start had a wrong GUILD_ID (Store.follow_guild_id puts it right and keeps the channels)."""
+    if s.test_mode or not s.guild_id or store.server == s.guild_id:
+        return
+    # The database remembers a different home server than GUILD_ID (one earlier start with a wrong
+    # GUILD_ID is enough). The slash commands go to GUILD_ID, so home has to be that server too,
+    # or every command there is refused as "not set up" (flavrpromo/bot.py gate).
+    old_home = store.server
+    move = store.get(Store.MOVE_KEY) or {}
+    if int(move.get("to") or 0) == s.guild_id and store.move_home(s.guild_id):
+        # /server move was run and GUILD_ID now names the new server: a real move to a new Discord
+        # server, so the old server's channels and posts are forgotten too (Store.move_home)
+        log.warning("Moved home from server %s to server %s (/server move). The streamer list and settings "
+                    "came along; the old server's channels were forgotten. Run /setup live-channel and "
+                    "/setup calendar-channel in the new server.", old_home, s.guild_id)
+    elif store.follow_guild_id(s.guild_id) == "moved":
+        log.warning("The home server was remembered as %s but GUILD_ID is %s. Home is now %s, and "
+                    "the streamer list and settings moved with it.", old_home, s.guild_id, s.guild_id)
+    else:
+        log.error("GUILD_ID is %s, but this bot's home server is %s and %s is already set up as one "
+                  "of its other servers, so nothing was changed. Commands in %s will say it isn't "
+                  "set up. Put GUILD_ID back to %s, or remove the other server first (/server remove).",
+                  s.guild_id, old_home, s.guild_id, s.guild_id, old_home)
 
 
 def web_address(port: int) -> str:

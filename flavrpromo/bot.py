@@ -305,6 +305,28 @@ class PromoBot(discord.Client):
         """The allow list (kv "allowed_servers", /server allow): servers besides home the bot may serve."""
         return [int(x) for x in self.store.get("allowed_servers") or []]
 
+    def moving_to(self) -> int:
+        """The server /server move named as the next home (kv Store.MOVE_KEY), 0 when no move is waiting.
+        on_guild_join and sweep_servers use it so the bot may sit in that server before GUILD_ID changes."""
+        return int((self.store.get(self.store.MOVE_KEY) or {}).get("to") or 0)
+
+    async def leave_old_home(self) -> None:
+        """After a move (Store.move_home left the old home's id in kv Store.LEFT_KEY): take the slash
+        commands away from the old server, where they would only answer "not set up". Called once by
+        on_ready. The bot stays in that server (the owner removes it, or /server remove <id>)."""
+        old = int(self.store.get(self.store.LEFT_KEY) or 0)
+        if not old:
+            return
+        self.store.delete(self.store.LEFT_KEY)
+        if self.get_guild(old) is None:
+            return                          # already out of the old server: Discord dropped its commands itself
+        try:
+            gone = discord.Object(id=old)
+            self.tree.clear_commands(guild=gone)        # only this server's copy; home's commands are untouched
+            await self.tree.sync(guild=gone)
+        except discord.HTTPException as e:
+            log.warning("couldn't remove the slash commands from the old home %s: %s", old, e)
+
     def serves(self, guild_id: Optional[int]) -> bool:
         return bool(guild_id) and (guild_id == self.store.server or guild_id in self._served)
 
@@ -381,7 +403,7 @@ class PromoBot(discord.Client):
                 self.store.server_add(guild.id, guild.name, str(guild.owner_id or ""))
             elif guild.id in allowed:
                 await self.adopt(guild)
-            elif guild.id not in told:
+            elif guild.id not in told and guild.id != self.moving_to():
                 told.add(guild.id)
                 self.store.put("pending_servers", sorted(told))
                 try:
@@ -394,8 +416,20 @@ class PromoBot(discord.Client):
     async def on_guild_join(self, guild: discord.Guild) -> None:
         """Someone added the bot to a server. Only servers on the allow list are served; any other one
         is left at once and the owner is told (only the owner adds this bot to servers)."""
-        if not self.store.server or guild.id == self.store.server:
+        if not self.store.server:
             return
+        if guild.id == self.store.server:
+            # added to the home server AFTER the bot started (a new home, /server move, or a first
+            # install): hand it the slash commands now instead of at the next restart
+            try:
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+                self.sync_problem = ""
+            except discord.HTTPException as e:
+                log.warning("couldn't give the home server its slash commands: %s", e)
+            return
+        if guild.id == self.moving_to():
+            return                          # the server home is about to move to (/server move): stay, do nothing yet
         try:
             if guild.id in self.allowed() and not self.settings.test_mode:
                 await self.adopt(guild)
@@ -597,6 +631,7 @@ class PromoBot(discord.Client):
             log.error("Logged in as %s, which is in these servers: %s. GUILD_ID is %s.",
                       self.user, names, self.settings.guild_id or "not set")
         if first:                           # on_ready also fires after a reconnect
+            await self.leave_old_home()
             await self.sweep_servers()
 
     # ── Discord events ─────────────────────────────────────────────────
@@ -2028,6 +2063,45 @@ class PromoBot(discord.Client):
             await inter.followup.send(f"Stopped serving **{name}**. People only that server followed are no longer "
                                       "checked.", ephemeral=True)
 
+        @server_cmd.command(name="move", description="Move my home to a new Discord server (your list and settings come along)")
+        @app_commands.describe(server="The NEW server's id (right-click its icon → Copy Server ID). The current home's id cancels.")
+        async def server_move(inter: discord.Interaction, server: str):
+            """Step 1 of moving home to a new Discord server. Nothing moves here: this only checks the id
+            and leaves the note (kv Store.MOVE_KEY) that makes the next start with GUILD_ID = that id a
+            real move (flavrpromo/__main__.py -> Store.move_home). Doing the move at start-up is what
+            keeps the Data container, which never sees this command, from working with the old home."""
+            if not await owner_only(inter):
+                return
+            sid, home = server_id(server), bot.store.server
+            if not home:
+                await inter.response.send_message("Set GUILD_ID (your own server's id) in the stack first: it tells me "
+                                                  "which server is home.", ephemeral=True)
+                return
+            if sid == home:
+                waiting = bot.moving_to()
+                bot.store.delete(bot.store.MOVE_KEY)
+                await inter.response.send_message(f"The move to `{waiting}` is cancelled." if waiting else
+                                                  "This server is already my home.", ephemeral=True)
+                return
+            if not sid:
+                await inter.response.send_message("That isn't a server id.", ephemeral=True)
+                return
+            if bot.store.is_other_server(sid):
+                await inter.response.send_message(
+                    f"`{sid}` is already one of the servers I serve, with its own list. Moving home there would throw "
+                    f"that list away. Run `/server remove {sid}` first if that is what you want.", ephemeral=True)
+                return
+            bot.store.put(bot.store.MOVE_KEY, {"to": sid, "asked_at": time.time()})
+            guild = bot.get_guild(sid)
+            await inter.response.send_message(
+                f"Ready to move home to {f'**{guild.name}**' if guild else f'`{sid}`'}. Nothing has changed yet.\n"
+                + ("" if guild else "1. Add me to that server (I will stay there and wait).\n")
+                + f"{'1' if guild else '2'}. In Portainer, set `GUILD_ID` to `{sid}` on this stack and redeploy it.\n"
+                f"{'2' if guild else '3'}. In the new server, run /setup live-channel and /setup calendar-channel "
+                "(and /talent channel for anyone who had their own channel).\n"
+                "Your streamer list, groups, hosts and other settings come along. Posts already in this server stay "
+                f"as they are. To cancel before the redeploy: `/server move {home}`.", ephemeral=True)
+
         @server_cmd.command(name="list", description="Home, the servers I serve, and any I'm in without being allowed")
         async def server_list(inter: discord.Interaction):
             if not await owner_only(inter):
@@ -2041,7 +2115,9 @@ class PromoBot(discord.Client):
                 if sid not in rows:
                     lines.append(f"➖ allowed, waiting for me to be added: `{sid}`")
             for g in bot.guilds:
-                if g.id != bot.store.server and g.id not in bot.allowed():
+                if g.id == bot.moving_to():
+                    lines.append(f"🚚 home moves here once GUILD_ID is `{g.id}` and the stack is redeployed: **{g.name}**")
+                elif g.id != bot.store.server and g.id not in bot.allowed():
                     lines.append(f"⚠️ not allowed (I do nothing there): **{g.name}** (`{g.id}`)")
             await inter.response.send_message("\n".join(lines)[:1900] or "Only the home server.", ephemeral=True)
 

@@ -33,6 +33,9 @@ Rules
   thing (talent channels, hosts, collabs, community calendar) checks `store.is_home()`; a new home-only
   command goes in `bot.HOME_ONLY`, one that changes a streamer's shared facts in `bot.SHARED_FACTS`.
   Data-side code uses `store.everyone()`, never `people()`.
+  Home follows GUILD_ID at start-up (`__main__.settle_home`): `/server move` + a changed GUILD_ID is a real
+  move (`Store.move_home` forgets the old server's places); a new kv key holding a channel, message or
+  role id of the home server goes in `Store.HOME_PLACE_KEYS`.
 - Test stack (docs/TEST_STACK.md, `TEST_MODE`): every channel look-up goes through
   `PromoBot.get_channel`, which is what keeps a copy of live data from posting in live servers. Don't
   fetch channels any other way (`fetch_channel`, stored webhook URLs).
