@@ -28,7 +28,9 @@ This file holds who the hosts are, their pictures, which one presents a post, an
     Go-live cards use one at random (they can't wait). Reviews wait for the owner to pick from
     several on the picker page (flavrpromo/host_picker.py), and so does the Sunday preview's
     week-ahead opener (``preview_facts`` / ``preview_candidates``, the "ahead_*" slots); KoboldCpp
-    lines join them there.
+    lines join them there. Merch & sponsors (flavrpromo/merch.py) add one more go-live line on a drop
+    day, a last day on sale or a sponsored stream (``promo_line``, slots merch_drop / merch_last_chance /
+    sponsor_stream); templates only, never KoboldCpp, so nothing invents claims about a product.
 
 Who calls it: flavrpromo/bot.py (live cards, /host commands), flavrpromo/host_picker.py (reviews),
 flavrpromo/__main__.py (``init`` with the pictures folder).
@@ -380,6 +382,15 @@ TEMPLATES: Dict[str, Dict[str, List[str]]] = {
         "day_many": ["{count} streams {when_lower}!! Starting with {first_name} at {first_time}! ☕",
                      "{when}: {count} streams lined up! Coffee's on, I'll see you there!!",
                      "{count} streams {when_lower}?! First up, {first_name}! Let's GO!"],
+        # merch & sponsors (flavrpromo/merch.py; added after the go-live line by ``promo_line``). Sponsor
+        # lines must say it's an ad and must never describe or praise the product: the person's own
+        # approved line is on the card itself.
+        "merch_drop": ["AND there's new merch today: {merch}!! Link's on the card! ☕",
+                       "NEW MERCH ALERT!! {merch} just dropped!"],
+        "merch_last_chance": ["Last day for {merch}, team! Don't miss it!!",
+                              "Final call on {merch}! Today's the last day! ☕"],
+        "sponsor_stream": ["Heads up: today's stream is sponsored by {sponsor} ({ad_label}). Details on the card!",
+                           "Today's stream has a sponsor: {sponsor}. That's an ad, and the card has the details!"],
     },
     "clark": {
         # Clark (Sen 2026-11-21): still the tidy, calm clerk, but a big VTuber nerd who loves his job
@@ -462,6 +473,13 @@ TEMPLATES: Dict[str, Dict[str, List[str]]] = {
                      "{count} streams scheduled {when_lower}. All in order.",
                      "{when}'s schedule: {count} streams. I've put the cider on.",
                      "{count} Anime Americans on the schedule {when_lower}. {first_name} leads off at {first_time}."],
+        # merch & sponsors (see Colette's note above: sponsor lines say "ad" and never describe the product)
+        "merch_drop": ["Also on file: new merch, {merch}. Released today. I've filed it under 'want'.",
+                       "New merch today: {merch}. Like a limited holo card. Link on the card."],
+        "merch_last_chance": ["Reminder: today is the last day for {merch}. Filing deadline, so to speak.",
+                              "{merch}: final day on sale. Noted for the records."],
+        "sponsor_stream": ["Disclosure for the records: this stream is sponsored by {sponsor}. {ad_label}.",
+                           "Filed under {ad_label}: today's stream is sponsored by {sponsor}. Details on the card."],
     },
 }
 
@@ -470,7 +488,8 @@ TEMPLATES: Dict[str, Dict[str, List[str]]] = {
 BLANKS = ("name", "game", "tag", "length", "signoff", "genre", "streams", "streams_text", "hours", "top_name",
           "top_count", "longest_name", "longest_len", "quiet_day", "quiet_name", "new_game", "new_game_name",
           "when", "when_lower", "count", "first_name", "first_time",
-          "planned", "planned_text", "people", "busy_day", "busy_count", "first_day", "most_name", "most_count")
+          "planned", "planned_text", "people", "busy_day", "busy_count", "first_day", "most_name", "most_count",
+          "merch", "sponsor", "ad_label")
 # what each slot is for, and its useful blanks (the settings page's help text)
 SLOT_HELP = {
     "live_start": "go-live, no game known: {name}",
@@ -503,6 +522,10 @@ SLOT_HELP = {
     "note_most_planned": "short comment on the most planned note (preview)",
     "day_one": "day post with one stream: {when} {when_lower} {first_name} {first_time}",
     "day_many": "day post with more: {when} {when_lower} {count} {first_name} {first_time}",
+    "merch_drop": "go-live, added on their merch drop day: {name} {merch}",
+    "merch_last_chance": "go-live, added on the merch's last day on sale: {name} {merch}",
+    "sponsor_stream": "go-live on a sponsored stream (only when they allow it). Must say it's an ad; never describe "
+                      "the product: {name} {sponsor} {ad_label}",
 }
 # the settings page's edits (kv host_templates {host: {slot: [lines]}}); a slot there replaces TEMPLATES'
 _overrides: Dict[str, Dict[str, List[str]]] = {}
@@ -604,6 +627,23 @@ def live_line(key: str, event: str, name: str, game: str = "", tag: str = "", le
         return one(key, "live_change", facts, "", rng)
     slot = "live_end_signoff" if signoff else "live_end_long" if length >= LONG_STREAM else "live_end"
     return one(key, slot, facts, "live_end", rng)
+
+
+AD_WORDS = ("ad", "ads", "sponsored", "sponsor", "paid partnership", "advert", "advertisement")
+
+
+def promo_line(key: str, slot: str, name: str, blanks: Dict[str, str], rng: Optional[random.Random] = None) -> str:
+    """The host's extra line about merch / a sponsor on a go-live card (flavrpromo/merch.py host_promo picks
+    ``slot`` and its ``blanks``; flavrpromo/bot.py adds it after the go-live line). A sponsor line that doesn't
+    say it's an ad (the owner's own edit on the settings page could drop it) gets "[Ad]" in front, so a
+    sponsor mention is never unlabelled. "" when the slot has no usable line."""
+    import re
+    line = one(key, slot, {"name": name, **blanks}, "", rng)
+    if line and slot == "sponsor_stream":
+        words = re.findall(r"[a-z]+(?: partnership)?", line.lower())
+        if not any(w in AD_WORDS for w in words):
+            line = f"[{blanks.get('ad_label') or 'Ad'}] {line}"
+    return line
 
 
 def day_line(key: str, when: str, count: int, first_name: str = "", first_time: str = "",

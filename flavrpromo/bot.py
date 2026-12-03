@@ -49,6 +49,9 @@ up to an hour to show the first time):
     /friend games name      someone's games: streams each and when last (anyone)
     /friend signoff add name line [emoji] | remove name number | list name   the lines someone ends their
                         stream with; one goes on each "was live" card (flavrpromo/signoff.py)
+    /friend promo add name kind item [line] [link] [code] [starts] [ends] [sponsored_days] [label]
+        [hosts_may_mention] | remove name number | list name   someone's merch drops and sponsors: calendar
+                        tags, the go-live card's "New today" field, host lines (flavrpromo/merch.py)
   Hosts Colette and Clark (flavrpromo/hosts.py, host_cards.py, host_picker.py; owner or Manage Server)
     /host setup on [only]   hosts on / off; only = always one host (else turns, never 3 in a row).
                         On: a host line above go-live cards, and reviews wait for picks on /hosts/pick
@@ -64,7 +67,8 @@ up to an hour to show the first time):
                         someone's own channel: go-live cards there too, a pinned week card, their recap;
                         /live, /schedule, /calendar view|share used there show only them
     /me schedule day time [title] | unschedule | main platform | x handle | hide [hidden] |
-        posts [group_channel] [own_channel] | share [week] | signoff add|remove|list   the linked person's own entry
+        posts [group_channel] [own_channel] | share [week] | signoff add|remove|list |
+        promo add|remove|list   the linked person's own entry
   Collabs (flavrpromo/collabs.py; owner or Manage Server)
     /collab list        possible (waiting) and confirmed collabs of this week and next, numbered
     /collab confirm number | dismiss number    the same as the DM's Confirm / Not a collab buttons
@@ -100,7 +104,7 @@ from discord import app_commands
 from . import focus, sysinfo
 from .calendar import DAY_NAMES, REVIEW_NAMES
 from .config import Settings
-from . import collabs, gameinfo, games, host_cards, host_picker, host_webhooks, hosts, promo, signoff, talent
+from . import collabs, gameinfo, games, host_cards, host_picker, host_webhooks, hosts, merch, promo, signoff, talent
 from .pings import KINDS, Pinger, length
 from .share import X_STYLES
 from . import groups
@@ -230,7 +234,8 @@ HOME_ONLY = ("status", "pings", "collab", "host", "talent", "me", "community", "
 # main platform, X handle, games, sign-off lines, weekly times). In another server they only work while
 # that server is the only one following the person; otherwise the bot's owner has to do it.
 SHARED_FACTS = ("friend edit", "friend drop", "friend main", "friend x", "friend game", "friend signoff add",
-                "friend signoff remove", "friend schedule", "friend unschedule")
+                "friend signoff remove", "friend schedule", "friend unschedule", "friend promo add",
+                "friend promo remove")
 
 
 class ServerTree(app_commands.CommandTree):
@@ -702,6 +707,12 @@ class PromoBot(discord.Client):
             e.add_field(name="Earlier", value=now["earlier"][:1024], inline=False)
         if session.get("restarts"):
             e.add_field(name="Restarts", value=str(session["restarts"]), inline=True)
+        # merch & sponsors (flavrpromo/merch.py): "🛍️ New today" on the person's drop day, and the sponsor's
+        # own line with its ad label on a stream they marked as sponsored (the day the stream started, bot TZ)
+        if person.get("id"):
+            day = self._promo_day(session)
+            for name, value in merch.live_fields(self.store, int(person["id"]), day):
+                e.add_field(name=name, value=value, inline=False)
         if info.get("thumb"):
             e.set_image(url=info["thumb"])
         if info.get("avatar"):
@@ -716,6 +727,17 @@ class PromoBot(discord.Client):
             h, face = hosts.HOSTS[key], hosts.face(key)
             e.set_author(name=f"{h['name']} · {h['role']}", icon_url=f"attachment://host{face.suffix}" if face else None)
         return e
+
+    def _promo_day(self, session: Dict[str, Any]) -> str:
+        """The day (YYYY-MM-DD, bot TZ) whose merch drops / sponsored marks a go-live card shows: the day the
+        stream started (so a stream past midnight keeps its day), today when it has no start yet."""
+        from zoneinfo import ZoneInfo
+        try:
+            tz = ZoneInfo(self.settings.timezone)
+        except Exception:
+            tz = None
+        at = float(session.get("started_at") or time.time())
+        return datetime.fromtimestamp(at, tz).date().isoformat()
 
     # ── the host's line above go-live cards (flavrpromo/hosts.py; off until /host setup on) ──
     @staticmethod
@@ -793,6 +815,13 @@ class PromoBot(discord.Client):
             segs = self.store.segments(session["id"]) if session.get("id") else []
             game = segs[-1]["game"] if segs else str(session.get("game") or "")
             content = self._host_say(key, "start", person, game, segs[-1]["tag"] if segs else "") or None
+            # a merch drop / last day / sponsored stream the hosts may mention: one more line from the same host
+            # (flavrpromo/merch.py host_promo → hosts.promo_line; sponsors only with "hosts may mention it")
+            slot, blanks = merch.host_promo(self.store, int(person.get("id") or 0), self._promo_day(session))
+            extra = hosts.promo_line(key, slot, discord.utils.escape_markdown(person["name"]),
+                                     {k: discord.utils.escape_markdown(v) for k, v in blanks.items()}) if slot else ""
+            if content and extra:
+                content = (content + " " + extra)[:2000]
             session = {**session, "host": key, "host_game": game}
             if session.get("id"):
                 self.store.update_session(session["id"], host=key, host_game=game)
@@ -1380,6 +1409,8 @@ class PromoBot(discord.Client):
 
         # /friend signoff add|remove|list (flavrpromo/signoff.py)
         signoff.register_friend(friend, bot, managers_only, person_auto)
+        # /friend promo add|remove|list: someone's merch drops and sponsors (flavrpromo/merch.py)
+        merch.register_friend(friend, bot, managers_only, person_auto)
         tree.add_command(friend)
 
         # /group: make your own groups next to FlaVR and Friends (flavrpromo/groups.py keeps the list).

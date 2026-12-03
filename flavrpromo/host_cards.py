@@ -33,7 +33,7 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, List, Tuple
 
 from . import hosts
-from .render import COVER_H, COVER_W, DAY_MAX, _plats, clock, collab_pill, cover_people, cover_stats, hm, logo_data_url, tile_layout
+from .render import COVER_H, COVER_W, DAY_MAX, _plats, clock, collab_pill, merch_pill, cover_people, cover_stats, hm, logo_data_url, tile_layout
 
 BASE = ("*{box-sizing:border-box;margin:0}"
         "body{width:1600px;height:900px;position:relative;overflow:hidden;font-family:'DejaVu Sans',sans-serif}"
@@ -257,7 +257,7 @@ def day(key: str, week: Any, i: int, img: Callable[[str], str], line: str = "", 
     n_word = f"{len(tiles)} stream{'' if len(tiles) == 1 else 's'}"
     if key == "clark":
         photos = "".join(
-            f'<div class=ph style="width:{tw}px"><i style="{bg}">{_plats(t)}{collab_pill(t)}</i><div class=clip></div>'
+            f'<div class=ph style="width:{tw}px"><i style="{bg}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i><div class=clip></div>'
             f'<b style="font-size:{label}px">{_e(t.name)}</b><span style="font-size:{label - 4}px">{_e(when)}</span></div>'
             for k, t, bg, when in cells)
         if len(tiles) > len(shown):
@@ -290,7 +290,7 @@ def day(key: str, week: Any, i: int, img: Callable[[str], str], line: str = "", 
     # Colette: taped polaroids on her purple wall
     shots = "".join(
         f'<div class=po style="width:{tw + 20}px;transform:rotate({TILT[k % len(TILT)]})">'
-        f'<div class=tape style="background:{TAPE[k % len(TAPE)]}"></div><i style="{bg}">{_plats(t)}{collab_pill(t)}</i>'
+        f'<div class=tape style="background:{TAPE[k % len(TAPE)]}"></div><i style="{bg}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i>'
         f'<b style="font-size:{label}px">{_e(t.name)}</b><span style="font-size:{label - 4}px">{_e(when)}</span></div>'
         for k, t, bg, when in cells)
     if len(tiles) > len(shown):
@@ -420,7 +420,7 @@ def _day_alt(key: str, week: Any, i: int, img: Callable[[str], str], line: str, 
                     f'<div style="width:150px;flex:none;font:900 {fs}px sans-serif;color:#fff;background:#f72ca2;'
                     f'border-radius:30px;text-align:center;padding:6px 0">{_e(clock(t.at, week.tz))}</div>')
             rows.append(f'<div style="display:flex;align-items:center;gap:20px;height:{row_h}px;{box}">{chip}'
-                        f'<div class=fr style="width:{thumb_w}px;padding:4px;flex:none"><i style="{bg(t)}">{_plats(t)}{collab_pill(t)}</i></div>'
+                        f'<div class=fr style="width:{thumb_w}px;padding:4px;flex:none"><i style="{bg(t)}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i></div>'
                         f'<div style="min-width:0"><div class=nm style="font-size:{fs + 2}px">{_e(t.name)}'
                         f'<span class=tm style="font-size:{fs - 4}px"> · {_e(when(t).split(" · ", 1)[1] if " · " in when(t) else "")}</span></div>'
                         f'<div class=tt style="font-size:{fs - 6}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{title}</div></div></div>')
@@ -483,7 +483,7 @@ def _day_alt(key: str, week: Any, i: int, img: Callable[[str], str], line: str, 
                 f'<div style="width:{cw}px;background:{pal[k % len(pal)]};border-radius:{6 if clark else 14}px;'
                 f'padding:12px;box-shadow:4px 7px 16px #0007;color:#2a2116;{tilt}">'
                 f'{_chip(clock(t.at, week.tz), fs, clark, block=True)}'
-                f'<div class=fr style="padding:5px;margin:10px 0 8px"><i style="{_bg(t, img)}">{_plats(t)}{collab_pill(t)}</i></div>'
+                f'<div class=fr style="padding:5px;margin:10px 0 8px"><i style="{_bg(t, img)}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i></div>'
                 f'<div class=nm style="font-size:{fs - 2}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{_e(t.name)}</div>'
                 f'<div style="font-size:{fs - 8}px;font-weight:700;color:#5a2a3a">{_e(_length(t))}</div>'
                 f'<div style="font-size:{fs - 10}px;color:#3a3028;height:{2 * (fs - 6)}px;overflow:hidden;line-height:1.25">'
@@ -502,7 +502,7 @@ def _day_alt(key: str, week: Any, i: int, img: Callable[[str], str], line: str, 
         big_w = 900 if not rest else 820 if len(rest) <= 2 else 740     # more beside it = a smaller star
         stamp = "FEATURED ENTRY" if clark else "⭐ TOP PICK!"
         big = (f'<div class=fr style="position:absolute;left:{20 if rest else (area_w - big_w) // 2}px;top:70px;width:{big_w}px;'
-               f'{"" if clark else "transform:rotate(-1.5deg);"}">{deco(0)}<i style="{bg(star)}">{_plats(star)}{collab_pill(star)}</i>'
+               f'{"" if clark else "transform:rotate(-1.5deg);"}">{deco(0)}<i style="{bg(star)}">{_plats(star)}{collab_pill(star)}{merch_pill(star)}</i>'
                f'<div class=nm style="font-size:34px;margin-top:8px">{_e(star.name)}</div>'
                f'<div class=tm style="font-size:24px">{_e(when(star))}</div>'
                f'<div class=tt style="font-size:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'
@@ -511,7 +511,7 @@ def _day_alt(key: str, week: Any, i: int, img: Callable[[str], str], line: str, 
         small_w = (area_w - big_w - 90 - 20) // 2      # two columns in the space beside it (box left big_w+60, right 10)
         cells = "".join(
             f'<div class=fr style="width:{small_w}px;{"" if clark else f"transform:rotate({TILT[k % len(TILT)]});"}">'
-            f'{deco(k + 1)}<i style="{bg(t)}">{_plats(t)}{collab_pill(t)}</i><div class=nm style="font-size:18px;margin-top:4px;'
+            f'{deco(k + 1)}<i style="{bg(t)}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i><div class=nm style="font-size:18px;margin-top:4px;'
             f'white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{_e(t.name)}</div>'
             f'<div class=tm style="font-size:15px">{_e(when(t))}</div></div>' for k, t in enumerate(rest))
         if more > 0:
@@ -565,7 +565,7 @@ def _strip(t: Any, k: int, h: int, w: int, clark: bool, img: Callable[[str], str
             f'text-overflow:ellipsis">{_e(t.name)}<span style="font-size:{fs - 4}px;color:#5a2a3a;font-weight:700">'
             f' · {_e(_length(t))}</span></div><div style="font-size:{fs - 6}px;color:#3a3028;white-space:nowrap;'
             f'overflow:hidden;text-overflow:ellipsis">{_e((t.title or t.game or "")[:90])}</div></div>')
-    pic = f'<div class=fr style="width:{thumb_w}px;padding:4px;flex:none"><i style="{_bg(t, img)}">{_plats(t)}{collab_pill(t)}</i></div>'
+    pic = f'<div class=fr style="width:{thumb_w}px;padding:4px;flex:none"><i style="{_bg(t, img)}">{_plats(t)}{collab_pill(t)}{merch_pill(t)}</i></div>'
     chip = _chip(clock(t.at, tz), fs, clark).replace("width:150px", f"width:{chip_w}px")
     inner = chip + (text + pic if flip else pic + text)
     return (f'<div style="display:flex;align-items:center;gap:18px;width:{w}px;height:{h}px;background:{pal[k % len(pal)]};'

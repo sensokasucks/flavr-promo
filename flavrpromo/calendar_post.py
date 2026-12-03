@@ -76,7 +76,7 @@ from zoneinfo import ZoneInfo
 from .calendar import UPLOAD_ICONS, UPLOAD_NAMES, UPLOADS_HEAD, Tile, Week, build_week, changes, review_range, week_start
 from .share import X_STYLES, article, channel_url, discord_parts, x_posts
 from .render import COVER_H, COVER_W, ImageCache, Screenshotter, cover, day_card, logo_data_url, page
-from . import collabs, groups, host_cards, host_picker, hosts, talent
+from . import collabs, groups, host_cards, host_picker, hosts, merch, talent
 from .collabs import with_text
 from .store import Store
 
@@ -104,8 +104,10 @@ def _hm(sec: float) -> str:
 
 def line(t: Tile, recap: bool) -> str:
     """One stream in the text list under the picture. <t:…:t> shows in each reader's own time zone.
-    A confirmed collab (flavrpromo/collabs.py) gets "🤝 with FlaVR" after the name (tagged people link their channel)."""
-    dots = "".join(DOTS.get(p, "") for p in t.platforms) + (f" 🤝 *{collabs.with_md(t.collab, t.collab_urls)}*" if t.collab else "")
+    A confirmed collab (flavrpromo/collabs.py) gets "🤝 with FlaVR" after the name (tagged people link their channel);
+    a merch drop / sponsored stream (flavrpromo/merch.py) gets "🛍️ merch drop: ..." / "💼 Sponsored (Ad): ..." too."""
+    dots = "".join(DOTS.get(p, "") for p in t.platforms) + (f" 🤝 *{collabs.with_md(t.collab, t.collab_urls)}*" if t.collab else "") \
+        + merch.list_suffix(t)
     when = f"<t:{int(t.at)}:t>"
     title = _safe(t.title or t.game)
     if t.kind == "live":
