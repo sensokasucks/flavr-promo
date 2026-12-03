@@ -65,3 +65,13 @@ Switch the test stack off in Portainer when you aren't testing; nothing depends 
 It does not follow the live bot's "who is live right now" minute by minute. Fresh data comes from
 **Copy from the live bot**, and go-live cards from `/test replay` (or from its own checks with
 `TEST_CHECKS=1`).
+
+## If the log says "Slash commands were NOT set up"
+
+Discord refused to give the server in `GUILD_ID` the slash commands ("Missing Access"). The bot keeps
+running (pages, calendar boards and go-live cards still work), but the commands are missing until this
+is fixed. The usual cause with two stacks is a crossed pair: one stack has the other's `DISCORD_TOKEN`
+or `GUILD_ID`. The next log line names the bot that token belongs to and the servers it is really in,
+so compare that with `GUILD_ID`. Each stack needs its OWN token and the id of a server that bot was
+invited to (with the `bot` and `applications.commands` boxes ticked). Fix the variables in Portainer,
+then redeploy that stack.

@@ -256,6 +256,9 @@ class PromoBot(discord.Client):
         self.tree = ServerTree(self)
         # other servers this bot serves right now (allowed AND the bot is in them); home is never in here
         self._served: set = set()
+        # Why the slash commands could not be handed to Discord at start-up, in plain words ("" = they
+        # were). Set by setup_hook, read by on_ready, which adds the list of servers the bot is in.
+        self.sync_problem = ""
         # one calendar poster per other server (the home one is ``calendar``), made by ``poster_factory``
         # (set by flavrpromo/__main__.py) and each running its own loop "as" its server
         self.poster_factory: Optional[Any] = None
@@ -553,17 +556,46 @@ class PromoBot(discord.Client):
 
     async def setup_hook(self) -> None:
         self.add_dynamic_items(CollabButton)        # possible-collab DM buttons, also on DMs sent before a restart
-        if self.settings.guild_id:
-            guild = discord.Object(id=self.settings.guild_id)
-            self.tree.copy_global_to(guild=guild)
-            await self.tree.sync(guild=guild)
-        else:
-            await self.tree.sync()
+        # Hand Discord the slash commands. Discord can refuse this ("Missing Access", error 50001) when
+        # the bot behind DISCORD_TOKEN is not in the server GUILD_ID names, or was invited without the
+        # "applications.commands" box ticked. That used to stop the start-up, and Docker's restart rule
+        # then started the container again every few seconds for ever. Now the refusal is written to the
+        # log in plain words (and kept in ``sync_problem`` for on_ready, below) and the bot carries on:
+        # the pages on PORT, the calendar loops and the go-live cards don't need the slash commands.
+        guild = discord.Object(id=self.settings.guild_id) if self.settings.guild_id else None
+        try:
+            if guild is not None:
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+            else:
+                await self.tree.sync()
+        except discord.HTTPException as e:
+            self.sync_problem = self.sync_help(e)
+            log.error("%s", self.sync_problem)
+
+    def sync_help(self, e: Exception) -> str:
+        """The plain-words log line for a refused slash-command hand-over. Called by setup_hook (above)
+        only. Names the two settings to check, GUILD_ID and DISCORD_TOKEN (flavrpromo/config.py), and
+        never prints the token itself."""
+        where = f"server {self.settings.guild_id} (GUILD_ID)" if self.settings.guild_id else "Discord"
+        text = f"Slash commands were NOT set up: {where} refused them ({e}). The bot keeps running without them."
+        if isinstance(e, discord.Forbidden) and self.settings.guild_id:
+            text += (" This nearly always means the bot behind DISCORD_TOKEN is not in that server. Check that this"
+                     " stack's GUILD_ID and DISCORD_TOKEN belong together (a live and a test stack are easy to"
+                     " cross), or invite the bot again with the 'bot' and 'applications.commands' boxes ticked,"
+                     " then restart the container.")
+        return text
 
     async def on_ready(self) -> None:
         log.info("Discord: logged in as %s", self.user)
         first = not self.ready_event.is_set()
         self.ready_event.set()
+        if first and self.sync_problem:
+            # Logged in now, so the log can also say WHICH bot this token belongs to and which servers
+            # it is really in: that is what tells a crossed live / test token apart at a glance.
+            names = ", ".join(f"{g.name} ({g.id})" for g in self.guilds) or "none"
+            log.error("Logged in as %s, which is in these servers: %s. GUILD_ID is %s.",
+                      self.user, names, self.settings.guild_id or "not set")
         if first:                           # on_ready also fires after a reconnect
             await self.sweep_servers()
 
