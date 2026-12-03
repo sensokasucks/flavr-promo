@@ -6,8 +6,15 @@ talent also carries their channels, X handle, own links, sign-off lines, most-st
 on now, this week's planned streams (platform schedules and /friend schedule times, collabs marked)
 and last week's finished ones (with VOD links), plus the bot's TZ. Changes people make on the website
 (a group's name, blurb or colour; a talent's name, tagline, bio, X handle, X posts box on/off, own
-links and sign-off lines; promos added, removed or hidden) come back here, are
-checked again, and are saved into the bot's own database. Code: `flavrpromo/sitelink.py`. The website's
+links and sign-off lines; promos added, removed or hidden; the talent's picture, banner and weekly
+schedule picture; a manager linking a talent to a Discord account, by id or with an invite link) come
+back here, are checked again, and are saved into the bot's own database. Linking from the website is
+the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
+
+**Pictures:** the website keeps the uploaded pictures; the bot keeps a copy of every one in use in
+`DATA_DIR/site_pictures` (so the nightly backup holds them), downloading new ones after each round.
+If the website ever loses some (a new Nanode, a lost volume), it says so and the bot sends them back.
+Copies nobody uses any more are deleted after a year. Code: `flavrpromo/sitelink.py`. The website's
 side: sensokasucks/vtuberhq-site, `vtuberhq/sync.py` and its `docs/SYNC.md` (the format; keep both in
 step).
 
@@ -82,7 +89,9 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 2. Change a group's blurb on the website. Within a minute the change shows as **done** under "Latest
    changes", and the group's details in the bot carry it (`/group list`).
 3. Add a promo on a talent page. Within a minute `/friend promo list` shows it in Discord.
-4. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
+4. Upload a picture on a talent's My page. Within a minute or two it shows **done**, and a `.webp` file
+   with the same name appears in the bot's data folder under `site_pictures`.
+5. On the test stack only **you** (`OWNER_ID`) and talents linked with `/talent link` can change
    things: the test bot is only in the test server, so it can't confirm Manage Server in the live
    servers, and changes from live-server managers come back **refused**. That is expected on test.
 
@@ -95,7 +104,7 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 | `HTTP 401 missing or stale X-VHQ-Time` | The PC's clock is more than 5 minutes off | Switch on automatic time on the PC |
 | `HTTP 403` or `the answer wasn't JSON (a sign-in page?)` | Cloudflare Access didn't accept the service token | Part 2 steps 5 and 6; check the ID and secret in part 4 |
 | `HTTP 404` | Sync is off on the website (`SITE_SYNC_KEY` missing or shorter than 32) | Part 3 |
-| A change shows **refused** on the website | The bot checked and said no; the reason is shown | Usually expected (see part 5 step 4) |
+| A change shows **refused** on the website | The bot checked and said no; the reason is shown | Usually expected (see part 5 step 5) |
 
 ## Going live later (only on your word)
 

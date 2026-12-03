@@ -36,6 +36,8 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            stream or null), streams (planned: platform schedules + /friend schedule weekly times for
            the next AHEAD_DAYS days, collab = a confirmed collab), past (finished in the last
            BEHIND_DAYS days, url = the VOD when there is one). Times are unix seconds.
+  pictures (2026-12-03) picture, banner, schedule_picture: names of pictures uploaded on the website
+           ("<32 hex>.webp"; people.picture / banner / schedule_pic), schedule_until (people.schedule_until)
   tz       the bot's TZ (the website's default time zone for its group pages)
   edits_through  the newest website change already handled (kv "site_edits_through"), so the website
            stops laying it over the pushed data.
@@ -46,6 +48,10 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
   promo_hide                   the owner or Manage Server in a server that follows them
+  talent_picture               like talent_update (the talent, a manager, the owner)
+  talent_link                  the owner or Manage Server in a server that follows them (the same as
+                               /talent link), never to an account already linked to someone else.
+                               ``by`` is the manager even when the person accepted an invite link.
 Manage Server is asked of Discord itself at that moment (``may_manage`` in flavrpromo/bot.py's half:
 the member's permissions in that server), so a manager who lost the role can't change anything even
 if the website still thinks they can.
@@ -53,6 +59,12 @@ if the website still thinks they can.
 Runs in the DISCORD half (PROMO_ROLE discord or all; flavrpromo/__main__.py starts ``SiteLink.run``
 after the bot is ready), because checking a manager needs Discord. Off while SITE_URL or SITE_SYNC_KEY
 is empty. The data half never touches it.
+
+Pictures: the website keeps the files. This bot keeps a copy of every picture its data uses in
+DATA_DIR/site_pictures (``PictureCopies``; packed by the nightly backup like the rest of DATA_DIR):
+after each push it downloads the ones it lacks (GET /api/sync/picture/<name>), and sends back any the
+website says it lost ("missing_pictures" in the push answer; POST /api/sync/picture/<name>?kind=), so a
+new Nanode fills itself again. A copy no talent uses any more is deleted after COPY_KEEP_DAYS.
 
 kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
   site_edits_through  int, newest website edit id handled
@@ -71,6 +83,7 @@ import logging
 import re
 import time
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
@@ -98,6 +111,13 @@ TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
 X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 MATCH_WINDOW = 2 * 3600      # a planned time this close to a real start (or a collab row) is the same stream
+# a picture the website made: 32 hex digits + ".webp" (vtuberhq-site sitedata.PICTURE_NAME_RE)
+PICTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
+# talent_picture's "kind" -> people column (website sitedata.PICTURE_FIELDS / pictures.KINDS: keep in step)
+PICTURE_FIELDS = {"picture": "picture", "banner": "banner", "schedule": "schedule_pic"}
+COPIES_PER_ROUND = 10        # pictures downloaded / sent back per round at most (the rest next round)
+COPY_KEEP_DAYS = 365         # an unused picture copy is kept this long (plan doc archive: "pictures 1 yr")
+MAX_PICTURE = 8 * 1024 * 1024    # bytes: the website's upload limit (pictures.MAX_UPLOAD)
 
 
 def signature(key: str, stamp: str, method: str, path_qs: str, body: bytes) -> str:
@@ -285,7 +305,10 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "groups": keys, "tagline": p.get("tagline") or "", "bio": p.get("bio") or "",
                         "x_handle": p.get("x_handle") or "", "x_feed": bool(p.get("x_feed", 1)),
                         "main_platform": p.get("main_platform") or "", "links": _json_list(p.get("links")),
-                        "channels": channels, **f, "promos": promos})
+                        "channels": channels, **f, "promos": promos,
+                        "picture": p.get("picture") or "", "banner": p.get("banner") or "",
+                        "schedule_picture": p.get("schedule_pic") or "",
+                        "schedule_until": int(p.get("schedule_until") or 0)})
     return {"servers": servers, "groups": group_list, "talents": talents, "tz": tz,
             "edits_through": int(store.get("site_edits_through") or 0)}
 
@@ -337,9 +360,10 @@ class EditApplier:
         uid = int(by)
         if op == "group_update":
             await self._group(data, uid)
-        elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide"):
+        elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
+                    "talent_picture", "talent_link"):
             person = self._person(data.get("talent"))
-            await self._may_change_talent(person, uid, manager_only=op == "promo_hide")
+            await self._may_change_talent(person, uid, manager_only=op in ("promo_hide", "talent_link"))
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -416,6 +440,33 @@ class EditApplier:
             self.store.set_links(person["id"], links)
         if lines is not None:
             self.store.signoffs_replace(person["id"], lines)
+
+    async def _talent_picture(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A picture uploaded (or removed) on the website: only the name is saved here; the file is
+        copied by SiteLink after the next push (PictureCopies)."""
+        column = PICTURE_FIELDS.get(data.get("kind")) if isinstance(data.get("kind"), str) else None
+        name = data.get("name")
+        if column is None or not isinstance(name, str) or (name and not PICTURE_NAME_RE.match(name)):
+            raise Refused("not understood")
+        fields: Dict[str, Any] = {column: name}
+        if column == "schedule_pic":
+            until = data.get("until", 0)
+            if name and (isinstance(until, bool) or not isinstance(until, int) or not 1577836800 <= until <= 4102444800):
+                raise Refused("not understood")
+            fields["schedule_until"] = until if name else 0
+        self.store.set_pictures(person["id"], **fields)
+
+    async def _talent_link(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A manager (or the owner) linked or unlinked this talent's Discord account on the website,
+        by id or with an invite link the person accepted: the same as /talent link (flavrpromo/talent.py)."""
+        did = data.get("discord_id")
+        if not isinstance(did, str) or (did and not SNOWFLAKE_RE.match(did)):
+            raise Refused("not understood")
+        if did:
+            other = next((p for p in self.store.everyone() if p.get("discord_user") == did and p["id"] != person["id"]), None)
+            if other:
+                raise Refused(f"that account is linked to {other['name']}")
+        self.store.set_talent(person["id"], discord_user=did)
 
     @staticmethod
     def _links(raw: Any) -> List[Dict[str, str]]:
@@ -525,14 +576,61 @@ class EditApplier:
         self.store.merch_set_hidden(self._row(person, data.get("promo"))["id"], data["hidden"])
 
 
+# ── the copies of the website's pictures ──────────────────────────────
+class PictureCopies:
+    """DATA_DIR/site_pictures: one file per picture the website made, same name. Used by SiteLink."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+
+    def path(self, name: str) -> Optional[Path]:
+        return self.folder / name if PICTURE_NAME_RE.match(name or "") else None
+
+    def has(self, name: str) -> bool:
+        p = self.path(name)
+        return bool(p and p.is_file())
+
+    def save(self, name: str, data: bytes) -> None:
+        p = self.path(name)
+        if p is None:
+            return
+        part = p.with_suffix(".part")
+        part.write_bytes(data)
+        part.replace(p)
+
+    def tidy(self, in_use: set, now: Optional[float] = None) -> int:
+        """Delete copies no talent uses that are older than COPY_KEEP_DAYS; returns how many went."""
+        now = time.time() if now is None else now
+        gone = 0
+        for p in self.folder.glob("*.webp"):
+            if p.name not in in_use and p.stat().st_mtime < now - COPY_KEEP_DAYS * 86400:
+                p.unlink()
+                gone += 1
+        return gone
+
+
+def pictures_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
+    """{picture name: kind} for every picture the snapshot's talents use (kind = the website's word)."""
+    out: Dict[str, str] = {}
+    for t in snap.get("talents", []):
+        for kind, field in (("picture", "picture"), ("banner", "banner"), ("schedule", "schedule_picture")):
+            if PICTURE_NAME_RE.match(t.get(field) or ""):
+                out[t[field]] = kind
+    return out
+
+
 # ── talking to the website ─────────────────────────────────────────────
 class SiteLink:
     """One per bot (flavrpromo/__main__.py, Discord half), only when ``on(settings)``. ``run`` loops
     forever; ``tick`` is one round (tests call it with a fake ``http``)."""
 
-    def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None):
+    def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
+                 copies: Optional[PictureCopies] = None):
         self.settings, self.store, self.applier = settings, store, applier
         self.http = http                    # aiohttp.ClientSession, made in ``run`` when None
+        # the picture copies (DATA_DIR/site_pictures, made by flavrpromo/__main__.py); None = no copies
+        self.copies = copies
         self._last_sent = ""                # the last snapshot sent (JSON text), to skip unchanged pushes
         self._last_push = 0.0
 
@@ -540,19 +638,26 @@ class SiteLink:
     def on(settings: Any) -> bool:
         return bool(settings.site_url and settings.site_sync_key)
 
-    async def _call(self, method: str, path: str, payload: Any = None) -> Any:
-        body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
+    async def _call(self, method: str, path: str, payload: Any = None, raw: Optional[bytes] = None,
+                    want_bytes: bool = False) -> Any:
+        """One signed request. ``payload``: JSON to send; ``raw``: bytes to send instead (a picture);
+        ``want_bytes``: hand back the answer's bytes (a picture) instead of its JSON."""
+        body = raw if raw is not None else b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode()
         stamp = str(int(time.time()))
         headers = {"X-VHQ-Time": stamp,
                    "X-VHQ-Signature": signature(self.settings.site_sync_key, stamp, method, path, body),
                    "User-Agent": "FlaVR-Promo-site-link"}
         if payload is not None:
             headers["Content-Type"] = "application/json"
+        elif raw is not None:
+            headers["Content-Type"] = "image/webp"
         if self.settings.site_access_id and self.settings.site_access_secret:
             headers["CF-Access-Client-Id"] = self.settings.site_access_id
             headers["CF-Access-Client-Secret"] = self.settings.site_access_secret
         async with self.http.request(method, self.settings.site_url + path, data=body or None,
                                      headers=headers) as resp:
+            if want_bytes and resp.status == 200:
+                return await resp.read()
             text = await resp.text()
             if resp.status != 200:
                 raise RuntimeError(f"{method} {path}: HTTP {resp.status} {text[:200]}")
@@ -587,15 +692,51 @@ class SiteLink:
                               tz=getattr(self.settings, "timezone", ""))
         text = json.dumps(snap, sort_keys=True)
         pushed = 0
+        missing: List[str] = []
         if text != self._last_sent or time.time() - self._last_push > PUSH_AT_LEAST:
-            await self._call("POST", "/api/sync/snapshot", snap)
+            answer = await self._call("POST", "/api/sync/snapshot", snap)
             self._last_sent, self._last_push, pushed = text, time.time(), 1
+            if isinstance(answer, dict) and isinstance(answer.get("missing_pictures"), list):
+                missing = [n for n in answer["missing_pictures"] if isinstance(n, str) and PICTURE_NAME_RE.match(n)]
+        if self.copies is not None:
+            await self._copy_pictures(snap, missing)
         status = dict(self.store.get("site_status") or {})
         status.update({"pulled": time.time(), "error": "", "talents": len(snap["talents"])})
         if pushed:
             status["pushed"] = self._last_push
         self.store.put("site_status", status)
         return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    async def _copy_pictures(self, snap: Dict[str, Any], missing: List[str]) -> None:
+        """Keep a copy of every picture the data uses (download what is new) and send back the ones the
+        website lost (``missing``, from its push answer). At most COPIES_PER_ROUND each way per round;
+        a failure is logged and tried again next round, never stops the round."""
+        in_use = pictures_in_use(snap)
+        sent = 0
+        for name in missing:
+            if sent >= COPIES_PER_ROUND or name not in in_use or not self.copies.has(name):
+                continue
+            try:
+                await self._call("POST", f"/api/sync/picture/{name}?kind={in_use[name]}",
+                                 raw=self.copies.path(name).read_bytes())
+                sent += 1
+                log.info("Sent picture %s back to the website", name)
+            except Exception as err:
+                log.warning("Couldn't send picture %s back to the website: %s", name, err)
+        got = 0
+        for name in in_use:
+            if got >= COPIES_PER_ROUND:
+                break
+            if self.copies.has(name) or name in missing:
+                continue
+            try:
+                data = await self._call("GET", f"/api/sync/picture/{name}", want_bytes=True)
+                if isinstance(data, (bytes, bytearray)) and 0 < len(data) <= MAX_PICTURE:
+                    self.copies.save(name, bytes(data))
+                    got += 1
+            except Exception as err:
+                log.warning("Couldn't copy picture %s from the website: %s", name, err)
+        self.copies.tidy(set(in_use))
 
     async def run(self) -> None:
         """Forever: a round every SITE_EVERY_SEC seconds. A failed round is logged (once per kind of
