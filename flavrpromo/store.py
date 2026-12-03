@@ -527,6 +527,51 @@ class Store:
     MOVE_KEY = "home_server_move"       # kv {"to": server id, "asked_at": unix seconds}: /server move was run
     LEFT_KEY = "home_server_left"       # kv: the old home's id, until the bot has taken its commands away there
 
+    def forget_strays(self, channel_here: Any, role_here: Any) -> Dict[str, int]:
+        """Forget every place the HOME server's settings name that is not in the home server: left-overs
+        of an older home (GUILD_ID changed without /server move), or of a channel deleted since. Called by
+        /server move with the home's own id (flavrpromo/bot.py), which passes two checks made from the
+        live server: ``channel_here(channel id as text) -> bool`` and ``role_here(role id) -> bool``.
+        Settings whose place IS in the home server are left alone, so it is safe to run at any time.
+        What goes with a stray channel: a group's calendar channel takes its board, day posts and preview
+        notes along; a talent channel takes that person's card and recap notes. Go-live cards of running
+        streams posted elsewhere are forgotten too (the next change posts a fresh one). Returns how many
+        of each were forgotten: {"live", "calendar", "talent", "roles", "cards"}. Must stay in step with
+        HOME_PLACE_KEYS (the same keys, judged one by one)."""
+        done = {"live": 0, "calendar": 0, "talent": 0, "roles": 0, "cards": 0}
+        with self._lock:
+            rows = [(r["key"], r["value"]) for r in self._db.execute(
+                "SELECT key, value FROM kv WHERE key LIKE 'live_channel.%' OR key LIKE 'calendar_channel.%'")]
+            for key, raw in rows:
+                try:
+                    channel = str(json.loads(raw) or "")
+                except ValueError:
+                    channel = ""
+                if channel and channel_here(channel):
+                    continue
+                kind, group = key.split(".", 1)
+                self._db.execute("DELETE FROM kv WHERE key=?", (key,))
+                if kind == "calendar_channel":
+                    for other in ("calendar_post", "day_posts", "preview_opened", "preview_host"):
+                        self._db.execute("DELETE FROM kv WHERE key=?", (f"{other}.{group}",))
+                done["live" if kind == "live_channel" else "calendar"] += 1
+            for r in self._db.execute("SELECT id, talent_channel FROM people WHERE talent_channel != ''").fetchall():
+                if not channel_here(str(r["talent_channel"])):
+                    self._db.execute("UPDATE people SET talent_channel='' WHERE id=?", (r["id"],))
+                    self._db.execute("DELETE FROM kv WHERE key IN (?, ?)", (f"talent_post.{r['id']}", f"talent_recap.{r['id']}"))
+                    done["talent"] += 1
+            for r in self._db.execute("SELECT id, post_channel FROM sessions WHERE ended_at IS NULL AND post_channel != ''").fetchall():
+                if not channel_here(str(r["post_channel"])):
+                    self._db.execute("UPDATE sessions SET post_channel='', post_message='', extra_posts='[]' WHERE id=?", (r["id"],))
+                    done["cards"] += 1
+            self._db.commit()
+        roles = [int(x) for x in self.get("promo.roles") or []]          # the community calendar's roles (flavrpromo/promo.py)
+        kept = [x for x in roles if role_here(x)]
+        if len(kept) != len(roles):
+            self.put("promo.roles", kept)
+            done["roles"] = len(roles) - len(kept)
+        return done
+
     def move_home(self, new_home: int) -> bool:
         """Move the bot's home to a NEW Discord server (/server move, then GUILD_ID changed in the stack;
         flavrpromo/__main__.py calls this at the next start, before the bot connects). Like ``rehome``

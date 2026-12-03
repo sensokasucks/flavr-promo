@@ -83,3 +83,9 @@ Discord. Run it from the bot's own page instead: `http://<the bot's PC>:3871/set
 
 Take a backup first (Backups page). Changing `GUILD_ID` WITHOUT `/server move` also makes the new id
 home, but keeps the old channels: that path is for putting a wrong `GUILD_ID` right, not for a move.
+
+If you changed `GUILD_ID` first and the move already happened that way, run `/server move` with the
+new home's OWN id (in Discord or on the commands page). It then tidies up: every saved channel, talent
+channel and community calendar role that is not in the home server is forgotten, and it tells you how
+many. What does belong to the home server is left alone, so it is safe to run whenever something from
+another server seems to be in the way.
