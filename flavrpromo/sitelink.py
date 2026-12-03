@@ -10,6 +10,7 @@ website never calls this PC. Every SITE_EVERY_SEC seconds it
   2. checks each one AGAIN and saves it or refuses it (``EditApplier``; the website checked too, but a
      broken-into website must not be able to write whatever it likes into this database)
   3. says which ones it saved or refused              POST /api/sync/edits/ack
+     (and which people from the answer's "forget" list it took out of the archive zips: ``_forget``)
   4. sends the newest data when anything changed      POST /api/sync/snapshot (``build_snapshot``)
 
 Every request is signed with SITE_SYNC_KEY exactly as the website checks it (vtuberhq/sync.py, its
@@ -83,6 +84,8 @@ kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
   site_promo_ids      {"s-…": merch id}: promos made on the website, so an update, Remove or Hide of one
                       that arrives before the next push still finds its row
   site_status         {"pushed": unix s, "pulled": unix s, "error": "", "talents": n}: for /status
+  site_forgotten      [Discord ids] taken out of the archive zips (``forget_person``); later zips leave
+                      them out too
   site_archive        {"next": unix s of the next round, "last": unix s, "file": newest zip name,
                        "items": n in it, "returned": n sent back last time, "error": ""}
 """
@@ -95,6 +98,7 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -670,6 +674,72 @@ class PictureCopies:
         return gone
 
 
+# ── /me schedule-picture: the weekly schedule picture from Discord (2026-12-03) ──
+# The same picture the website's "This week's schedule" upload sets (vtuberhq-site dashboard
+# picture_upload, kind "schedule"). The bot can't re-save pictures itself (no Pillow here), so it keeps
+# the file as sent under a new website-style name, sets people.schedule_pic / schedule_until, and the
+# next push lists the name; the website answers "missing_pictures" and SiteLink sends the file over
+# (POST /api/sync/picture/<name>?kind=schedule), where vtuberhq pictures.process re-saves it as WebP
+# like any upload. So the copy here may hold the PNG / JPEG as sent, under a ".webp" name.
+
+# the first bytes of the picture formats the website takes (vtuberhq pictures.process: PNG, JPEG, WebP, GIF)
+PICTURE_MAGIC = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")
+
+
+def looks_like_picture(data: bytes) -> bool:
+    """PNG, JPEG, GIF or WebP by their first bytes (the website checks properly; this only keeps junk
+    out of DATA_DIR/site_pictures)."""
+    return data.startswith(PICTURE_MAGIC) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+
+
+def schedule_weeks(now: float, tz: Any) -> List[Dict[str, Any]]:
+    """The two weeks a schedule picture can be for, the same as the website offers them (vtuberhq-site
+    pictures.week_choices; keep the two in step): [{"start": date (a Sunday), "until": unix s,
+    "default": bool}] for this week and next week. Weeks run Sunday to Saturday; a week's picture
+    shows until midnight at the end of the Sunday after it. Friday and Saturday default to next week."""
+    today = datetime.fromtimestamp(now, tz).date()
+    sunday = today - timedelta(days=(today.weekday() + 1) % 7)       # Sunday on or before today
+    out = []
+    for n in (0, 1):
+        start = sunday + timedelta(days=7 * n)
+        night = start + timedelta(days=8)
+        until = int(datetime(night.year, night.month, night.day, tzinfo=tz).timestamp())
+        out.append({"start": start, "until": until, "default": (n == 1) == (today.weekday() in (4, 5))})
+    return out
+
+
+def set_schedule_picture(store: Store, copies: PictureCopies, person_id: int, data: bytes, week: Optional[int],
+                         tz: Any, now: Optional[float] = None) -> Tuple[str, Dict[str, Any]]:
+    """/me schedule-picture (flavrpromo/talent.py): keep ``data`` as a new picture copy and make it the
+    person's schedule picture for ``week`` (0 this week, 1 next week, None = the website's default).
+    Returns (the new name, the week). Raises Refused when ``data`` isn't a picture or is too big."""
+    if len(data) > MAX_PICTURE:
+        raise Refused(f"That picture is over {MAX_PICTURE // (1024 * 1024)} MB.")
+    if not looks_like_picture(data):
+        raise Refused("That isn't a PNG, JPEG, WebP or GIF picture.")
+    now = time.time() if now is None else now
+    weeks = schedule_weeks(now, tz)
+    pick = weeks[week] if week in (0, 1) else next(w for w in weeks if w["default"])
+    name = secrets.token_hex(16) + ".webp"
+    copies.save(name, data)
+    store.set_pictures(person_id, schedule_pic=name, schedule_until=pick["until"])
+    return name, pick
+
+
+def forget_person(store: Store, archive: Any, discord_id: str) -> Dict[str, int]:
+    """Take one person out of the website archive: remember their id in kv site_forgotten (zips written
+    later leave them out too: archive.SiteArchive.write ``forgotten``) and clean the old zips
+    (``archive.forget``; None = no archive here, only remembered). Called by SiteLink._forget (the
+    website's "Delete my sign-in data") and /server forget-archive (flavrpromo/bot.py, the owner, for a
+    removal request). Returns {"zips", "files"} changed."""
+    if not SNOWFLAKE_RE.match(discord_id or ""):
+        raise ValueError("not a Discord id")
+    known = list(store.get("site_forgotten") or [])
+    if discord_id not in known:
+        store.put("site_forgotten", known + [discord_id])
+    return archive.forget(discord_id) if archive is not None else {"zips": 0, "files": 0}
+
+
 def pictures_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
     """{picture name: kind} for every picture the snapshot's talents and groups use (kind = the
     website's word, vtuberhq pictures.KINDS: a group's mascot picture is "mascot")."""
@@ -753,10 +823,13 @@ class SiteLink:
             except Exception as err:            # a bug here must not block every later change
                 refused.append({"id": e["id"], "reason": "the bot couldn't save it"})
                 log.exception("Website change %s failed: %s", e["id"], err)
-        if edits:
-            through = max(int(self.store.get("site_edits_through") or 0), *(e["id"] for e in edits))
-            self.store.put("site_edits_through", through)
-            await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused})
+        forgotten = self._forget(got.get("forget") if isinstance(got, dict) else None)
+        if edits or forgotten:
+            if edits:
+                through = max(int(self.store.get("site_edits_through") or 0), *(e["id"] for e in edits))
+                self.store.put("site_edits_through", through)
+            await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused,
+                                                            "forgotten": forgotten})
         snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0,
                               tz=getattr(self.settings, "timezone", ""))
         text = json.dumps(snap, sort_keys=True)
@@ -777,6 +850,22 @@ class SiteLink:
             status["pushed"] = self._last_push
         self.store.put("site_status", status)
         return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    def _forget(self, ids: Any) -> List[str]:
+        """The website's "forget" list (people who pressed "Delete my sign-in data" there; vtuberhq-site
+        docs/SYNC.md): each id goes on kv site_forgotten (so later zips leave them out too) and is taken
+        out of the old zips (archive.SiteArchive.forget). Returns the ids done, for the ack; an id that
+        failed is left out of it, so the website lists it again next round."""
+        done: List[str] = []
+        for did in ids if isinstance(ids, list) else []:
+            if not isinstance(did, str) or not SNOWFLAKE_RE.match(did):
+                continue
+            try:
+                forget_person(self.store, self.archive, did)
+                done.append(did)
+            except Exception as err:            # a damaged zip, a full disk: tried again next round
+                log.warning("Couldn't take %s out of the website archive yet: %s", did, err)
+        return done
 
     async def _copy_pictures(self, snap: Dict[str, Any], missing: List[str]) -> None:
         """Keep a copy of every picture the data uses (download what is new) and send back the ones the
@@ -871,7 +960,8 @@ class SiteLink:
                         files[name] = bytes(data)
                 except Exception as err:
                     log.warning("Archive: couldn't fetch picture %s (tried again next round): %s", name, err)
-            path = self.archive.write(batch, files, self.settings.site_url, now=now, tz=self._tz())
+            path = self.archive.write(batch, files, self.settings.site_url, now=now, tz=self._tz(),
+                                      forgotten=self.store.get("site_forgotten") or [])
             ack = {"wiki": [w["id"] for w in batch["wiki"]], "edits": [e["id"] for e in batch["edits"]],
                    "pictures": [p["name"] for p in batch["pictures"] if p["name"] in files]}
             await self._call("POST", "/api/sync/archive/ack", ack)

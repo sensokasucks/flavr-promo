@@ -2125,6 +2125,33 @@ class PromoBot(discord.Client):
             await inter.followup.send(f"**{guild.name}** is set up. Its managers can use /setup live-channel, "
                                       "/setup calendar-channel and /friend add there.", ephemeral=True)
 
+        @server_cmd.command(name="forget-archive",
+                            description="Take one person's Discord id and name out of the website archive zips")
+        @app_commands.describe(user="Their Discord user id (or @mention); for a removal request")
+        async def server_forget_archive(inter: discord.Interaction, user: str):
+            # the same as the website's "Delete my sign-in data" does by itself (flavrpromo/archive.py
+            # SiteArchive.forget, sitelink.forget_person); for someone who asked by email or in Discord
+            if not await owner_only(inter):
+                return
+            from pathlib import Path
+            from . import sitelink
+            from .archive import SiteArchive
+            did = re.sub(r"\D", "", user or "")
+            if not sitelink.SNOWFLAKE_RE.match(did):
+                await inter.response.send_message("That isn't a Discord user id.", ephemeral=True)
+                return
+            await inter.response.defer(ephemeral=True, thinking=True)
+            folder = Path(bot.settings.data_dir) / "site_archive"
+            try:
+                got = sitelink.forget_person(bot.store, SiteArchive(folder) if folder.is_dir() else None, did)
+            except Exception as err:
+                log.exception("forget-archive %s failed", did)
+                await inter.followup.send(f"Couldn't finish: {err}. Nothing half-done is left behind; try again.",
+                                          ephemeral=True)
+                return
+            await inter.followup.send(f"Done: `{did}` is out of {got['zips']} archive zip(s) ({got['files']} files), "
+                                      "and later zips will leave them out too.", ephemeral=True)
+
         @server_cmd.command(name="remove", description="Stop serving a server: I leave it and forget its settings")
         @app_commands.describe(server="The server's id (see /server list)")
         async def server_remove(inter: discord.Interaction, server: str):
