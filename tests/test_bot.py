@@ -92,3 +92,40 @@ async def test_refused_command_sync_does_not_stop_the_bot(caplog):
     assert "secret-token" not in bot.sync_problem and "secret-token" not in caplog.text
     assert "Slash commands were NOT set up" in caplog.text
     await bot.close()
+
+
+async def test_a_failed_command_answers_with_the_reason(caplog):
+    """A command that fails must not leave "The application did not respond": ServerTree.on_error answers
+    in plain words (Sen 2026-12-03, /setup live-channel with a channel the bot could not see)."""
+    import discord
+    from discord import app_commands
+    from flavrpromo.bot import error_words
+
+    s = config.load({"DISCORD_TOKEN": "t", "OWNER_ID": "1"})
+    store = Store(":memory:")
+    groups.init(store)
+    bot = PromoBot(s, store, Pinger(store, None), Watcher(store, {}, {}))
+    said = []
+
+    class Response:
+        def is_done(self):
+            return False
+
+        async def send_message(self, text, **kw):
+            said.append((text, kw))
+
+    class Inter:
+        type, response, command = discord.InteractionType.application_command, Response(), None
+
+    class Kind:                                 # stands in for discord.py's channel transformer (only its name is read)
+        _error_display_name = "TextChannel"
+
+    err = app_commands.TransformerError("flavr-live", discord.AppCommandOptionType.channel, Kind())
+    await bot.tree.on_error(Inter(), err)
+    text, kw = said[0]
+    assert "flavr-live" in text and "View Channel" in text and kw["ephemeral"] is True
+    assert kw["allowed_mentions"].everyone is False
+    # anything else: the error's name, never a traceback
+    other = error_words(app_commands.CommandInvokeError(next(c for c in bot.tree.walk_commands()), ValueError("boom")))
+    assert "ValueError" in other and "boom" not in other and "Traceback" not in other
+    await bot.close()
