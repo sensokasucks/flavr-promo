@@ -445,7 +445,9 @@ class Store:
         """Which server is home, remembered in kv "home_server". The first start with GUILD_ID set
         after running without it moves everything that was filed under server 0 to the real id. A
         GUILD_ID that later CHANGES is not followed (the data stays with the first one; moving a
-        group to another server is a command of the many-servers work, not a settings edit)."""
+        group to another server is a command of the many-servers work, not a settings edit).
+        ``follow_guild_id`` (below) is what lets a corrected GUILD_ID take over; flavrpromo/__main__.py
+        calls it right after the Store is made."""
         row = self._db.execute("SELECT value FROM kv WHERE key='home_server'").fetchone()
         try:
             saved = int(json.loads(row["value"])) if row else None
@@ -482,6 +484,31 @@ class Store:
             self._db.commit()
             self.server = new_home
         return True
+
+    def follow_guild_id(self, wanted: int) -> str:
+        """Make the remembered home server (kv "home_server") match GUILD_ID again when the two differ.
+        flavrpromo/__main__.py calls this at every start (not on the test stack, which uses ``rehome``
+        itself). Why: the home is remembered from the FIRST start with a GUILD_ID, so one start with a
+        wrong id (a live and a test stack with crossed settings, Sen 2026-12-03) left the bot calling
+        the wrong server home for good: the slash commands went to GUILD_ID, and every command there
+        was answered with "this server isn't set up". Returns:
+          ""      nothing to do (GUILD_ID empty, or already home)
+          "moved" GUILD_ID is home now; everything the old home followed went with it (``rehome``)
+          "kept"  GUILD_ID names a server this bot already serves as an OTHER server (it is on the allow
+                  list, or has follows / settings of its own). Swapping would throw that server's own
+                  list away, so nothing changes and the caller logs it."""
+        wanted = int(wanted or 0)
+        if not wanted or wanted == self.server:
+            return ""
+        with self._lock:
+            follows = self._db.execute("SELECT COUNT(*) AS n FROM follows WHERE server_id=?", (wanted,)).fetchone()["n"]
+            # the other server's own settings are the kv keys "srv.<id>.<key>" (``_key``)
+            own = self._db.execute("SELECT COUNT(*) AS n FROM kv WHERE key LIKE ?", (f"srv.{wanted}.%",)).fetchone()["n"]
+        # called at start-up, outside any ``as_server``, so this reads the bot-wide allow list (/server allow)
+        allowed = [int(x) for x in self.get("allowed_servers") or []]
+        if follows or own or wanted in allowed:
+            return "kept"
+        return "moved" if self.rehome(wanted) else ""
 
     def _adopt_unfollowed(self) -> int:
         """Anyone no server follows gets followed by the home server, with the group / hidden flag from

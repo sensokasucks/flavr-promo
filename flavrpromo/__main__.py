@@ -91,6 +91,19 @@ async def main() -> int:
         # the test stack (docs/TEST_STACK.md): a copy of the live bot's data names the live server as
         # home; the test bot lives in its own server, which takes over everything home followed
         log.info("Test stack: the copied data now belongs to the test server %s", s.guild_id)
+    elif not s.test_mode and s.guild_id and store.server != s.guild_id:
+        # The database remembers a different home server than GUILD_ID (one earlier start with a wrong
+        # GUILD_ID is enough). The slash commands go to GUILD_ID, so home has to be that server too,
+        # or every command there is refused as "not set up" (flavrpromo/bot.py gate).
+        old_home = store.server
+        if store.follow_guild_id(s.guild_id) == "moved":
+            log.warning("The home server was remembered as %s but GUILD_ID is %s. Home is now %s, and "
+                        "the streamer list and settings moved with it.", old_home, s.guild_id, s.guild_id)
+        else:
+            log.error("GUILD_ID is %s, but this bot's home server is %s and %s is already set up as one "
+                      "of its other servers, so nothing was changed. Commands in %s will say it isn't "
+                      "set up. Put GUILD_ID back to %s, or remove the other server first (/server remove).",
+                      s.guild_id, old_home, s.guild_id, s.guild_id, old_home)
     groups.init(store)                      # custom groups (/group add) live in this database
     if does_data:
         folded = store.merge_overlaps()         # streams counted twice by an older version (or a long outage)

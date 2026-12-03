@@ -374,3 +374,34 @@ async def test_each_served_server_gets_its_own_calendar_loop():
     bot.drop(OTHER)
     assert not bot.serves(OTHER) and OTHER not in bot._posters
     await bot.close()
+
+
+def test_a_corrected_guild_id_becomes_home_again(tmp_path):
+    """One start with a wrong GUILD_ID used to leave the wrong server as home for good, and commands in
+    the right server were answered "this server isn't set up" (Sen's live stack, 2026-12-03)."""
+    path = tmp_path / "flavr_promo.db"
+    s = Store(path, home_server=OTHER)                       # the start with the wrong id
+    s.add_person("Mochi", "flavr")
+    s.put("calendar_channel", 55)
+    s._db.close()
+    s = Store(path, home_server=HOME)                        # GUILD_ID corrected
+    assert s.server == OTHER                                 # the Store alone still remembers the first one
+    assert s.follow_guild_id(HOME) == "moved" and s.server == HOME
+    assert [p["name"] for p in s.people()] == ["Mochi"] and s.get("calendar_channel") == 55
+    assert [x["id"] for x in s.servers()] == [HOME]
+    assert s.follow_guild_id(HOME) == "" and s.follow_guild_id(0) == ""
+    s._db.close()
+    assert Store(path, home_server=HOME).server == HOME      # and it is remembered
+
+
+def test_guild_id_naming_a_served_other_server_changes_nothing():
+    """GUILD_ID set to a server that has its own list must not swap homes: that would throw its list away."""
+    s = Store(":memory:", home_server=HOME)
+    s.add_person("Mochi", "flavr")
+    s.put("allowed_servers", [OTHER])
+    assert s.follow_guild_id(OTHER) == "kept" and s.server == HOME
+    s.put("allowed_servers", [])
+    with s.as_server(OTHER):
+        s.put("calendar_channel", 9)                         # a setting of its own is enough too
+    assert s.follow_guild_id(OTHER) == "kept" and s.server == HOME
+    assert [p["name"] for p in s.people()] == ["Mochi"]

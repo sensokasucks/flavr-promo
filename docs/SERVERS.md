@@ -50,3 +50,12 @@ follows them there too, so nobody is checked twice.
 (`store.as_server(id)`), and then people, streams, settings and post ids are that server's. The bot
 sets it per slash command (`PromoBot.gate`), per go-live card (`PromoBot._each_server`) and per
 calendar loop (`PromoBot.adopt`). The watcher never does: it works on the master list.
+
+## If your own server says "This server isn't set up for this bot yet"
+
+The bot remembers its home server in the database from the first start that had a `GUILD_ID`. If that
+first start had the wrong id (for example the test stack's), the right server was treated as a stranger.
+The bot now puts this right by itself at start-up: when `GUILD_ID` differs from the remembered home, home
+becomes `GUILD_ID` and the streamer list and settings move with it (the log says so). The one case it
+refuses is a `GUILD_ID` that names a server already set up as one of the bot's OTHER servers, because
+swapping would throw that server's own list away; the log then says what to do.
