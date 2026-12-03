@@ -38,6 +38,7 @@ from aiohttp import web
 
 from .calendar import REVIEWS, Tile, Week
 from .calendar_post import CalendarPoster
+from . import merch
 from .collabs import with_text
 from .render import logo_data_url, page
 from .share import article, channel_url
@@ -84,8 +85,10 @@ def ics(weeks: List[Week], now: float) -> str:
             what = {"past": "", "live": " (live now)", "scheduled": ""}[t.kind]
             out += ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{_stamp(now)}", f"DTSTART:{_stamp(t.at)}", f"DTEND:{_stamp(end)}",
                     # a confirmed collab (flavrpromo/collabs.py) reads "Lulu (collab with FlaVR): ..."
+                    # a merch drop / sponsored stream (flavrpromo/merch.py) adds " · merch drop: Hoodie" / " · Sponsored (Ad): X"
                     "SUMMARY:" + _ics_text(f"{t.name}{' (collab ' + with_text(t.collab) + ')' if t.collab else ''}: "
-                                           f"{t.title or t.game or 'stream'}{what}"),
+                                           f"{t.title or t.game or 'stream'}{what}"
+                                           + merch.list_suffix(t, md=False)),
                     "DESCRIPTION:" + _ics_text(" ".join(f"{p}: {u}" for p, u in t.links.items() if u) or t.url)]
             if t.url:
                 out.append("URL:" + t.url)

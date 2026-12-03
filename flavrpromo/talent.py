@@ -16,7 +16,8 @@ What a talent channel gets, once /talent channel picks it:
 
 Linking a Discord account (/talent link) lets that person run /me: their own weekly times, main
 platform, X handle, calendar hide (vacation), where their go-live cards go, their own share
-text and their sign-off lines (/me signoff, flavrpromo/signoff.py). /me only ever touches the linked person; groups and server settings stay with the owner and
+text, their sign-off lines (/me signoff, flavrpromo/signoff.py) and their merch & sponsors (/me promo,
+flavrpromo/merch.py). /me only ever touches the linked person; groups and server settings stay with the owner and
 Manage Server (who can do all of it with /talent and /friend).
 
 Saved: people.talent_channel / discord_user / live_group / live_own (flavrpromo/store.py), and in kv
@@ -38,7 +39,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 import discord
 from discord import app_commands
 
-from . import signoff
+from . import merch, signoff
 from .calendar import Week
 from .store import PLATFORMS, Store
 
@@ -285,6 +286,8 @@ def register(tree: app_commands.CommandTree, bot: Any,
 
     # /me signoff add|remove|list: their own sign-off lines (flavrpromo/signoff.py)
     signoff.register_me(me, store, mine)
+    # /me promo add|remove|list: their own merch drops and sponsors (flavrpromo/merch.py)
+    merch.register_me(me, bot, mine)
 
     @me.command(name="schedule", description="Add a regular weekly stream time (for the calendar)")
     @app_commands.choices(day=day_choices)

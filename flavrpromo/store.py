@@ -48,6 +48,12 @@ Tables
             start and end at different times (owner 2026-12-01). collabs.py ``refresh_link`` writes
             every member's partners from the other members + the tags.
 
+  merch     each person's merch drops and sponsor deals (flavrpromo/merch.py, owner 2026-12-02): kind "merch" /
+            "sponsor", name, line, link, code, picture (an https link), starts / ends (YYYY-MM-DD, "" = none),
+            days (a sponsor's sponsored stream dates, comma list), label (a sponsor's ad label, never blank),
+            hosts_ok (Clark and Colette may mention the sponsor), who added it and when. Master-list facts:
+            shared by every server that follows the person, like signoffs.
+
   servers   the Discord servers this bot serves (the master list plan, 2026-12-03): one row per server,
             id = the Discord server id. The HOME server is the one in GUILD_ID (0 while GUILD_ID is
             empty); everything that existed before this table belongs to it.
@@ -243,6 +249,24 @@ CREATE TABLE IF NOT EXISTS signoffs (
   added_at REAL NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS signoffs_person ON signoffs(person_id);
+CREATE TABLE IF NOT EXISTS merch (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  line TEXT NOT NULL DEFAULT '',
+  link TEXT NOT NULL DEFAULT '',
+  code TEXT NOT NULL DEFAULT '',
+  picture TEXT NOT NULL DEFAULT '',
+  starts TEXT NOT NULL DEFAULT '',
+  ends TEXT NOT NULL DEFAULT '',
+  days TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT '',
+  hosts_ok INTEGER NOT NULL DEFAULT 0,
+  added_by TEXT NOT NULL DEFAULT '',
+  added_at REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS merch_person ON merch(person_id);
 CREATE TABLE IF NOT EXISTS segments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -1208,6 +1232,40 @@ class Store:
         row = rows[number - 1]
         with self._lock:
             self._db.execute("DELETE FROM signoffs WHERE id=?", (row["id"],))
+            self._db.commit()
+        return row
+
+    # ── merch & sponsors (flavrpromo/merch.py) ─────────────────────────
+    MERCH_FIELDS = ("kind", "name", "line", "link", "code", "picture", "starts", "ends", "days", "label",
+                    "hosts_ok", "added_by")
+
+    def merch_add(self, person_id: int, **fields: Any) -> int:
+        """A new merch / sponsor entry (fields already tidied by merch.add); returns its id."""
+        cols = [k for k in self.MERCH_FIELDS if k in fields]
+        with self._lock:
+            cur = self._db.execute(
+                f"INSERT INTO merch(person_id, {', '.join(cols)}, added_at) VALUES(?, {', '.join('?' * len(cols))}, ?)",
+                (person_id, *[fields[k] for k in cols], time.time()))
+            self._db.commit()
+            return int(cur.lastrowid)
+
+    def merch(self, person_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """One person's entries oldest first (the numbers /me promo list shows), or everyone's (None),
+        each with ``person_name``. Not per server: entries belong to the streamer."""
+        with self._lock:
+            q = "SELECT m.*, p.name AS person_name FROM merch m JOIN people p ON p.id=m.person_id"
+            rows = self._db.execute(q + (" WHERE m.person_id=? ORDER BY m.id" if person_id is not None else
+                                         " ORDER BY m.id"), (person_id,) if person_id is not None else ())
+            return [dict(r) for r in rows]
+
+    def merch_remove(self, person_id: int, number: int) -> Optional[Dict[str, Any]]:
+        """Remove entry ``number`` (1 = the oldest, as listed); returns it, or None when there's no such number."""
+        rows = self.merch(person_id)
+        if not 1 <= number <= len(rows):
+            return None
+        row = rows[number - 1]
+        with self._lock:
+            self._db.execute("DELETE FROM merch WHERE id=?", (row["id"],))
             self._db.commit()
         return row
 

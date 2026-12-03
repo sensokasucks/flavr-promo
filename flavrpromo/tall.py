@@ -75,7 +75,7 @@ import math
 from typing import Any, Dict, List, Tuple
 
 from . import host_cards, hosts, schemes
-from .render import COLLAB, COVER_PICS, PLATFORM_BADGE, clock, collab_pill, cover_people, cover_stats, hm, logo_data_url
+from .render import COLLAB, COVER_PICS, PLATFORM_BADGE, clock, collab_pill, merch_pill, cover_people, cover_stats, hm, logo_data_url
 
 CHUNKS_KEY, TEMPLATES_KEY = "tall_chunks", "tall_templates"   # kv: saved chunks {name: chunk}, saved stacks {name: [chunk]}
 WEEK_FIELDS = ("ref", "game", "line", "lines", "hint", "nudge", "signoff")   # what belongs to one week: a stack saved as a template drops these
@@ -497,9 +497,10 @@ def _strip_colours(ctx: Dict[str, Any]) -> Tuple[str, ...]:
 def _badges(t: Any, size: int = 24, top: int = 10, names: bool = True) -> str:
     """The platform badges (Y / T / K) in the top right corner of a thumbnail frame (the frame is position:relative),
     and for a confirmed collab the gold COLLAB tag in its bottom left (render.collab_pill, owner 2026-12-01), so
-    every chunk that shows a thumbnail shows the collab too. ``names``: False when the chunk writes the partners
+    every chunk that shows a thumbnail shows the collab too, and the MERCH DROP / SPONSORED · AD tags in its top
+    left (render.merch_pill, flavrpromo/merch.py). ``names``: False when the chunk writes the partners
     in its own text column (``collab_line``); the small frames of the grid chunk keep them in the tag."""
-    return collab_pill(t, max(14, size - 6), names) + "".join(
+    return collab_pill(t, max(14, size - 6), names) + merch_pill(t, max(14, size - 6)) + "".join(
         f'<span style="position:absolute;top:{top}px;right:{top + (size + 4) * n}px;width:{size}px;height:{size}px;border-radius:5px;'
         f'font:800 {size // 2 + 1}px sans-serif;display:flex;align-items:center;justify-content:center;background:{bgc};color:{fgc}">'
         f'{letter}</span>' for n, (letter, bgc, fgc) in enumerate(PLATFORM_BADGE[p] for p in t.platforms if p in PLATFORM_BADGE))
@@ -878,7 +879,7 @@ def _draw(c: Dict[str, Any], ctx: Dict[str, Any], h: int) -> str:
         f = min(1.0, h / 230)                     # a stream chunk with a deep cut has less room: smaller type
         place = " · ".join(x for x in ((week.day_name(day_i), when) if shown(c, "when") else ()) + ((t.game,) if shown(c, "game") else ()) if x)
         thumb = (f'<div style="position:relative;width:{th_w}px;height:{h - 40}px;flex:none;border-radius:8px;background:#2a1026 '
-                 f'center/cover;{bg}box-shadow:0 6px 18px #0009">{collab_pill(t, 20, names=False)}</div>' if shown(c, "thumb") else "")
+                 f'center/cover;{bg}box-shadow:0 6px 18px #0009">{collab_pill(t, 20, names=False)}{merch_pill(t, 20)}</div>' if shown(c, "thumb") else "")
         col_w = WIDTH - 140 - (th_w + 34 if shown(c, "thumb") else 0) - 34 - _room_of(c, ctx, h)
         co, co_h = collab_line(t, int(24 * f), col_w)                     # the partners in full, under the place line
         text = ((f'<div style="font-size:{int(44 * f)}px;font-weight:900">{_e(t.name)}</div>' if shown(c, "name") else "")

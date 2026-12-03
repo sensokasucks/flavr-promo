@@ -34,7 +34,10 @@ Rules (from the plan doc, decided with the owner):
   * a stream with no game takes the one the owner gave its title by hand (flavrpromo/games.py
     ``remember_fix``: /friend game, the tall picture builder's game picker), planned streams too;
   * a confirmed collab (flavrpromo/collabs.py, owner 2026-11-22) carries its partners' names in
-    ``Tile.collab``, and everything that draws the calendar highlights it.
+    ``Tile.collab``, and everything that draws the calendar highlights it;
+  * merch & sponsors (flavrpromo/merch.py, owner 2026-12-02): a stream on a person's merch drop day
+    carries ``Tile.drop`` (MERCH DROP), a stream they marked as sponsored ``Tile.sponsor`` + its ad
+    label (SPONSORED · AD), and ``Week.drops`` names who drops merch on each day (the DROP chip).
 
 Times are unix seconds everywhere; ``tz`` is a ZoneInfo (Settings.timezone).
 """
@@ -80,6 +83,11 @@ class Tile:
     # flavrpromo/collabs.py ``mark``; render.py / calendar_post.py / share.py / web.py highlight it
     collab: List[str] = field(default_factory=list)
     collab_urls: Dict[str, str] = field(default_factory=dict)   # partner name → channel link (tags made by hand)
+    # merch & sponsors (flavrpromo/merch.py ``mark``): merch names dropping that day, and the sponsor of a
+    # stream the person marked as sponsored with its ad label (never blank when sponsor is set)
+    drop: List[str] = field(default_factory=list)
+    sponsor: str = ""
+    ad_label: str = ""
 
     @property
     def key(self) -> str:
@@ -102,6 +110,8 @@ class Week:
     quiet: List[str]                # people with nothing on the board this week
     label: str = ""                 # "" = the weekly board / old full-week recap; "week" / "weekend" = a review
     uploads: List[Dict[str, Any]] = field(default_factory=list)    # reviews: videos, Shorts, premieres (not streams)
+    # per day: who on this board drops merch that day (flavrpromo/merch.py drop_days), for the DROP chip
+    drops: List[List[str]] = field(default_factory=list)
 
     @property
     def end(self) -> datetime:
@@ -145,10 +155,10 @@ class Week:
         """What the picture shows, minus things that tick (viewers, live picture refresh):
         unchanged signature = no need to redraw."""
         rows = [(t.kind, t.name, int(t.at), int(t.end or 0), t.title, t.game, t.url, tuple(t.platforms), t.late,
-                 tuple(t.collab))
+                 tuple(t.collab), tuple(t.drop), t.sponsor, t.ad_label)
                 for t in self.tiles()]
         return json.dumps([self.group, self.start.isoformat(), self.recap, self.label, self.today_index(), rows,
-                           [u.get("video_id") for u in self.uploads]])
+                           [u.get("video_id") for u in self.uploads], self.drops])
 
 
 def week_start(ts: float, tz: ZoneInfo) -> datetime:
@@ -264,8 +274,9 @@ def build_week(store: Store, group: str, start: datetime, now: float, tz: ZoneIn
                                platforms=[plat] if plat else [], links={plat: x.get("url") or ""} if plat else {}))
         tiles += merged
 
-    from . import collabs, promo        # late imports: both import from here
+    from . import collabs, merch, promo     # late imports: collabs and promo import from here
     collabs.mark(store, tiles)          # confirmed collabs get their partners' names (the highlight)
+    merch.mark(store, tiles, tz)        # merch drop days and sponsored streams (their tags)
     if group == promo.GROUP:
         tiles += promo.tiles(store, a, b, now, recap)
 
@@ -291,7 +302,8 @@ def build_week(store: Store, group: str, start: datetime, now: float, tz: ZoneIn
     # a review lists the non-stream videos of its days too (people on this board, not hidden)
     uploads = [u for u in store.uploads_between(a, b) if u["person_id"] in ids] if label else []
     return Week(group=group, start=start, tz=tz, now=now, recap=recap, days=by_day,
-                quiet=[p["name"] for p in people if p["id"] not in on], label=label, uploads=uploads)
+                quiet=[p["name"] for p in people if p["id"] not in on], label=label, uploads=uploads,
+                drops=merch.drop_days(store, ids, start.date(), days))
 
 
 def changes(before: Dict[str, Tile], after: Dict[str, Tile], tz: ZoneInfo) -> List[str]:

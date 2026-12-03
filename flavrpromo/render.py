@@ -47,6 +47,7 @@ import aiohttp
 from . import groups
 from .calendar import DAY_NAMES, Tile, Week
 from .collabs import with_text
+from .merch import tag_texts
 
 log = logging.getLogger("flavrpromo.render")
 ASSETS = Path(__file__).resolve().parent / "assets"
@@ -187,6 +188,12 @@ h1{display:flex;align-items:center;gap:18px;font-size:44px;letter-spacing:2px;fo
 .tags{position:absolute;left:6px;bottom:6px;display:flex;flex-direction:column;align-items:flex-start;gap:3px}
 .late,.cotag{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;background:var(--tag);color:#1a1400;letter-spacing:.5px}
 .cotag{background:var(--collab);color:#231a00;box-shadow:0 0 8px #0008}
+.droptag,.adtag{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;color:#1a1400;letter-spacing:.5px;box-shadow:0 0 8px #0008}
+.droptag{background:#b6f03c} .adtag{background:#f5a524}
+.dh i{font-style:normal;font-size:11px;background:#b6f03c;color:#1a1400;padding:3px 5px;border-radius:6px;font-weight:800}
+.dh i{margin-left:auto} .dh em+i{margin-left:4px}
+.tags{max-width:calc(100% - 62px)}
+.row.drop .mini{outline:2px solid #b6f03c} .row.ad .mini{outline:2px solid #f5a524}
 .tile.collab{border:2px solid var(--collab);box-shadow:0 0 14px var(--collab-glow)}
 .who .with{color:var(--collab);font-weight:700}
 .row.collab{border-color:var(--collab);box-shadow:inset 4px 0 0 var(--collab),0 0 10px var(--collab-glow)}
@@ -253,6 +260,25 @@ def collab_pill(t: Tile, fs: int = 15, names: bool = True) -> str:
             f'overflow-wrap:anywhere">{html.escape(text)}</span>')
 
 
+def merch_pill(t: Tile, fs: int = 15) -> str:
+    """The MERCH DROP (lime) and SPONSORED · AD (amber) tags laid over a thumbnail's TOP-left corner (the
+    collab tag has the bottom left, the platform letters the top right), for the day pictures' layouts
+    (flavrpromo/host_cards.py), the day post grid (``day_html``) and every tall picture chunk (tall.py).
+    "" when the stream has neither (flavrpromo/merch.py ``mark`` sets Tile.drop / Tile.sponsor).
+    The sponsor's ad label always shows; it can't be left off. ``fs``: font size px."""
+    from .merch import AD_COLOUR, DROP_COLOUR, tag_texts
+    texts = tag_texts(t)
+    if not texts:
+        return ""
+    pills = "".join(
+        f'<span style="background:{DROP_COLOUR if x == "MERCH DROP" else AD_COLOUR};color:#1a1400;'
+        f'padding:{fs // 5 + 1}px {fs // 2}px;border-radius:{fs // 3}px;box-shadow:0 0 {fs}px #000a">{html.escape(x)}</span>'
+        for x in texts)
+    return (f'<span style="position:absolute;left:{fs // 2}px;top:{fs // 2}px;z-index:1;display:flex;flex-direction:column;'
+            f'align-items:flex-start;gap:{fs // 4}px;font:800 {fs}px \'DejaVu Sans\',sans-serif;letter-spacing:.5px;'
+            f'line-height:1.2">{pills}</span>')
+
+
 def _plats(t: Tile, cls: str = "plat") -> str:
     out = ""
     for p in t.platforms:
@@ -283,7 +309,10 @@ def _tile(t: Tile, week: Week, img: Img) -> str:
     art = " art" if t.kind == "scheduled" and t.thumb and "box_art" in t.thumb.lower() else ""
     style = f' style="background-image:url(&quot;{html.escape(thumb, quote=True)}&quot;)"' if thumb else ""
     noart = "" if thumb else f'<div class="noart">{html.escape(t.game or t.title or t.name)[:40]}</div>'
-    tags = ('<span class="cotag">COLLAB</span>' if t.collab else "") + \
+    # merch & sponsors (flavrpromo/merch.py): MERCH DROP (lime) and SPONSORED · AD (amber), above the collab tag
+    tags = "".join(f'<span class="{"droptag" if x == "MERCH DROP" else "adtag"}">{html.escape(x)}</span>'
+                   for x in tag_texts(t)) + \
+           ('<span class="cotag">COLLAB</span>' if t.collab else "") + \
            ('<span class="late">LATE NOTICE</span>' if week.recap and t.late else "")
     tags = f'<span class="tags">{tags}</span>' if tags else ""
     line3 = ""
@@ -314,8 +343,11 @@ def _row(t: Tile, week: Week, img: Img) -> str:
         when = f'<span class="t">{clock(t.at, week.tz, True)} · {hm(t.length)}</span>'
     else:
         when = f'<span class="t">{clock(t.at, week.tz)}</span>'
-    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}"><span class="mini"{style}>{_plats(t)}</span><div>'
-            f'<b>{html.escape(t.name)}</b>{when}<i>{_with(t)}{html.escape(t.game or t.title)}</i></div></div>')
+    # a merch drop / sponsored stream: a lime / amber edge on the small picture and a word before the game
+    extra = (" drop" if t.drop else "") + (" ad" if t.sponsor else "")
+    what = ("DROP · " if t.drop else "") + (f"AD · " if t.sponsor else "")
+    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}{extra}"><span class="mini"{style}>{_plats(t)}</span><div>'
+            f'<b>{html.escape(t.name)}</b>{when}<i>{html.escape(what)}{_with(t)}{html.escape(t.game or t.title)}</i></div></div>')
 
 
 def _slim(t: Tile, week: Week) -> str:
@@ -332,6 +364,13 @@ def _slim(t: Tile, week: Week) -> str:
     co = f' <span class="with">+ {html.escape(t.collab[0])}</span>' if t.collab else ""
     return (f'<div class="row {t.kind}{" collab" if t.collab else ""}"><span class="dots">{dots}</span><div>'
             f'<b>{html.escape(t.name)}{co}</b>{when}</div></div>')
+
+
+def _drop_chip(week: Week, i: int) -> str:
+    """The lime "DROP" chip on a day's heading when someone on this board drops merch that day
+    (Week.drops, flavrpromo/merch.py drop_days); "" otherwise."""
+    names = week.drops[i] if i < len(week.drops) else []
+    return '<i>DROP</i>' if names else ""
 
 
 def day_layout(n: int) -> tuple:
@@ -369,7 +408,7 @@ def page(week: Week, img: Img, logo: str = "", footer_note: str = "", refresh: i
             body = f'<div class="empty">{"No streams" if gone else "Nothing scheduled yet"}</div>'
         del day
         cols += (f'<div class="day d{i % 4} {state}"><div class="dh"><span>{week.day_name(i)}</span><b>{date.day}</b>'
-                 f'{"<em>TODAY</em>" if i == today else ""}</div>{body}</div>')
+                 f'{"<em>TODAY</em>" if i == today else ""}{_drop_chip(week, i)}</div>{body}</div>')
     if week.recap:
         stats = f"{week.stream_count} streams · {week.hours_live:.0f} hours live"
     else:
@@ -544,7 +583,7 @@ def tiles_card(group: str, heading: str, tiles: List[Tile], tz, img: Img, logo: 
                                         " · LIVE" if t.kind == "live" else "")
         co_tag = '<em class="cot">COLLAB</em>' if t.collab else ""
         co = f'<span class="co">{e(with_text(t.collab))}</span>' if t.collab else ""
-        cells += (f'<div class="c{" collab" if t.collab else ""}"><i class="k{k % 4}"{style}>{_plats(t)}{co_tag}</i>'
+        cells += (f'<div class="c{" collab" if t.collab else ""}"><i class="k{k % 4}"{style}>{_plats(t)}{co_tag}{merch_pill(t, max(12, label - 8))}</i>'
                   f'<b>{e(t.name)}</b><span>{e(when)}</span>{co}</div>')
     if len(tiles) > len(shown):
         cells += f'<div class="c more">+{len(tiles) - len(shown)} more</div>'
