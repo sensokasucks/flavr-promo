@@ -57,6 +57,9 @@ Rules
   saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
   Website pictures: names only in people.picture / banner / schedule_pic; the files' copies in
   DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
+  Email-linked talents (2026-12-10, website feature "emailtalents"): `talent_email_link` (manager/owner only) keeps
+  the website's email sign-in id ("m" + 16 hex, `sitelink.EMAIL_PERSON_RE`) in kv `site_email_people`, never in
+  discord_user; edits with that id as `by` are accepted only for `sitelink.EMAIL_OPS` of that one talent.
   Community streams on the website (2026-12-03): only people in kv "promo.public" (their own yes,
   `/community website` or the website's "community_public" edit, which only the talent themselves may
   make); the push never carries a poster's Discord name or id (`sitelink._community`).

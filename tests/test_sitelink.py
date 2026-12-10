@@ -373,6 +373,41 @@ async def test_discord_links_from_the_website():
     assert next(p for p in s.everyone() if p["id"] == mochi)["discord_user"] == ""
 
 
+async def test_email_linked_talent_from_the_website():
+    """vtuberhq-site feature "emailtalents" (2026-12-10): a manager links an email sign-in ("m" + 16 hex) to
+    a talent; from then on that person's own page edits are accepted, and nothing else from them."""
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    me, other = "m0123456789abcdef", "mfedcba9876543210"
+    edit = lambda op, by, **d: {"id": 1, "op": op, "by": str(by), "data": d}      # noqa: E731
+
+    async def refused(e):
+        try:
+            await a.apply(e)
+        except Refused as why:
+            return str(why)
+        raise AssertionError(f"{e['op']} by {e['by']} was saved")
+
+    # not linked yet: refused; the talent themselves can't link an email, a manager can
+    assert "not allowed" in await refused(edit("talent_update", me, talent=str(kuro), tagline="x"))
+    await refused(edit("talent_email_link", TALENT, talent=str(mochi), person=me, via="invite"))
+    await a.apply(edit("talent_email_link", MANAGER, talent=str(kuro), person=me, via="invite"))
+    assert next(p for p in s.everyone() if p["id"] == kuro)["discord_user"] in ("", None)   # never a Discord id
+    await a.apply(edit("talent_update", me, talent=str(kuro), tagline="Night owl"))
+    assert s.person_anywhere("Kuro")["tagline"] == "Night owl"
+    # only their own talent, only their own page's changes
+    await refused(edit("talent_update", me, talent=str(mochi), tagline="x"))
+    await refused(edit("promo_hide", me, talent=str(kuro), promo="1", hidden=True))
+    await refused(edit("talent_link", me, talent=str(kuro), discord_id=""))
+    await refused(edit("community_public", me, talent=str(kuro), on=True))
+    await refused(edit("talent_update", other, talent=str(kuro), tagline="x"))
+    # one email person, one talent; bad ids refused; unlinking stops their edits
+    assert "Kuro" in await refused(edit("talent_email_link", OWNER, talent=str(mochi), person=me))
+    await refused(edit("talent_email_link", OWNER, talent=str(mochi), person="someone@example.com"))
+    await a.apply(edit("talent_email_link", MANAGER, talent=str(kuro), person="", via="manager"))
+    await refused(edit("talent_update", me, talent=str(kuro), tagline="x"))
+
+
 async def test_picture_copies_download_and_send_back(tmp_path):
     from flavrpromo.sitelink import PictureCopies
     s, mochi, kuro = world()

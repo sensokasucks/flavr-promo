@@ -63,6 +63,10 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_picture               like talent_update (the talent, a manager, the owner)
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
+  talent_email_link            like talent_link (owner or a manager): the website's email sign-in ("m" + 16
+                               hex) for that talent, kept in kv EMAIL_LINKS_KEY, never as discord_user.
+  by = an email person         only talent_update / promo_add / promo_update / promo_remove / talent_picture
+                               (EMAIL_OPS) of the ONE talent linked to them; nothing else.
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
                                ``by`` is the manager even when the person accepted an invite link.
@@ -129,6 +133,14 @@ PUSH_AT_LEAST = 300          # seconds: send the data again after this long even
 TIMEOUT = 30                 # seconds for one request to the website
 MAX_KEY = 31                 # the website's group key limit (vtuberhq/groups.py KEY_RE: 1 + 30)
 SNOWFLAKE_RE = re.compile(r"^[0-9]{15,21}$")
+# A website email sign-in's id ("m" + 16 hex; vtuberhq-site feature "emailtalents", docs/SYNC.md
+# talent_email_link). Such a person has no Discord account: they may only change the ONE talent the
+# website linked them to (kv EMAIL_LINKS_KEY), never act as a manager or the owner.
+EMAIL_PERSON_RE = re.compile(r"^m[0-9a-f]{16}$")
+EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id}; shared (store.SHARED_KEYS "site_")
+# what an email-linked talent may do on their own page (the talent's own edits; community_public stays
+# Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
+EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -537,6 +549,15 @@ class EditApplier:
     async def apply(self, edit: Dict[str, Any]) -> None:
         """Save ``edit`` (one entry of GET /api/sync/edits) or raise Refused."""
         op, data, by = edit.get("op"), edit.get("data"), edit.get("by")
+        if isinstance(data, dict) and isinstance(by, str) and EMAIL_PERSON_RE.match(by):
+            # a talent signed in by email (no Discord account): only their own talent's own edits
+            if op not in EMAIL_OPS:
+                raise Refused("only the talent's own page changes can come from an email sign-in")
+            person = self._person(data.get("talent"))
+            if self.email_person(person["id"]) != by:
+                raise Refused("not allowed (that email sign-in isn't linked to this talent)")
+            await getattr(self, "_" + op)(person, data, 0)
+            return
         if not isinstance(data, dict) or not isinstance(by, str) or not SNOWFLAKE_RE.match(by):
             raise Refused("not understood")
         uid = int(by)
@@ -545,9 +566,10 @@ class EditApplier:
         elif op == "community_public":
             await self._community_public(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
-                    "talent_picture", "talent_link"):
+                    "talent_picture", "talent_link", "talent_email_link"):
             person = self._person(data.get("talent"))
-            await self._may_change_talent(person, uid, manager_only=op in ("promo_hide", "talent_link"))
+            await self._may_change_talent(person, uid,
+                                          manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -692,6 +714,30 @@ class EditApplier:
             fields["schedule_until"] = until if name else 0
         self.store.set_pictures(person["id"], **fields)
 
+    def email_person(self, talent_id: int) -> str:
+        """The website email sign-in linked to this talent ("" = none; kv EMAIL_LINKS_KEY, set only by
+        _talent_email_link). Read by apply for edits whose ``by`` is an email person."""
+        return str((self.store.get(EMAIL_LINKS_KEY) or {}).get(str(talent_id)) or "")
+
+    async def _talent_email_link(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A manager linked (the person accepted an invite and has the authenticator on) or unlinked an
+        email sign-in for this talent on the website (vtuberhq-site feature "emailtalents"). Kept apart
+        from people.discord_user: it is never a Discord id. One email person per talent, one talent per
+        email person. No email address ever comes here, only the "m..." id."""
+        pid = data.get("person")
+        if not isinstance(pid, str) or (pid and not EMAIL_PERSON_RE.match(pid)):
+            raise Refused("not understood")
+        links = dict(self.store.get(EMAIL_LINKS_KEY) or {})
+        if pid:
+            other = next((t for t, p in links.items() if p == pid and t != str(person["id"])), None)
+            if other:
+                name = next((p["name"] for p in self.store.everyone() if str(p["id"]) == other), "another talent")
+                raise Refused(f"that email sign-in is linked to {name}")
+            links[str(person["id"])] = pid
+        else:
+            links.pop(str(person["id"]), None)
+        self.store.put(EMAIL_LINKS_KEY, links)
+
     async def _talent_link(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         """A manager (or the owner) linked or unlinked this talent's Discord account on the website,
         by id or with an invite link the person accepted: the same as /talent link (flavrpromo/talent.py)."""
@@ -780,7 +826,7 @@ class EditApplier:
         if len(self.store.merch(person["id"])) >= MAX_ITEMS:
             raise Refused(f"{person['name']} already has {MAX_ITEMS} promos")
         row_id = self.store.merch_add(person_id=person["id"], hidden=1 if p.get("hidden") is True else 0,
-                                      added_by=f"website:{uid}", **fields)
+                                      added_by=f"website:{uid or 'email'}", **fields)
         pid = p.get("id")
         if isinstance(pid, str) and pid.startswith("s-") and PROMO_ID_RE.match(pid):
             ids = dict(self.store.get("site_promo_ids") or {})

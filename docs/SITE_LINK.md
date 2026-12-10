@@ -14,6 +14,13 @@ the old values back; a manager linking a talent to a Discord account, by id or w
 back here, are checked again, and are saved into the bot's own database. Linking from the website is
 the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
 
+**Talents without Discord (2026-12-10, website feature `emailtalents`):** a manager can also link a talent
+to a website **email sign-in** (`talent_email_link`, an id like `m0123456789abcdef`, never an email
+address). The bot keeps it in kv `site_email_people` (talent id -> that id), apart from the Discord link.
+From then on that person's own page changes (name, tagline, bio, links, sign-off lines, pictures, their
+promos) are accepted, for that one talent only; they can't hide changes, link accounts, or set community
+streams (those come from Discord posts). Unlinking on the website stops their changes at once.
+
 **Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
 message menu) go to the website's **Community** group page only for people who said yes:
 `/community website show:True` in Discord, or a talent ticking "Show my community calendar streams" on
