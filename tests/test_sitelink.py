@@ -418,6 +418,26 @@ async def test_group_scheme_from_the_website_is_kept_and_sent_back():
     assert groups.all_groups()["flavr"]["scheme"] == ""
 
 
+# ── hiding a group from the website (Sen 2026-12-10: /group website or the website's group page) ──
+async def test_group_hidden_from_the_website_is_sent_and_kept():
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    edit = lambda op, by, **d: {"id": 1, "op": op, "by": str(by), "data": d}      # noqa: E731
+    flags = lambda: {g["key"]: g["site_hidden"] for g in build_snapshot(s)["groups"]}     # noqa: E731
+    assert not any(flags().values())                                             # shown by default
+    groups.update("friends", site_hidden=True)                                   # what /group website does
+    assert flags()["friends"] is True and flags()["flavr"] is False
+    await a.apply(edit("group_update", OWNER, group="friends", site_hidden=False))     # the website's box
+    assert flags()["friends"] is False
+    for bad in ("yes", 1, None):
+        try:
+            await a.apply(edit("group_update", OWNER, group="friends", site_hidden=bad))
+            raise AssertionError(bad)
+        except Refused:
+            pass
+    assert groups.all_groups()["friends"]["site_hidden"] is False
+
+
 # ── automatic pictures (Sen 2026-12-10): avatars, thumbnails, wrap pictures, the week board ──
 async def test_automatic_pictures_fetched_named_and_sent(tmp_path):
     """The snapshot names an automatic picture only once its file is in DATA_DIR/site_auto; the round

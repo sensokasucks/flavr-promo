@@ -5,7 +5,8 @@ keyed by the group's key (a short lower-case slug of its name, e.g. "Art Pals" â
 
 Saved in the database (kv ``groups``): {key: {"name": shown name, "colour": "#rrggbb"}} for the
 custom groups only (plus, for any group, what the website's dashboard set: "blurb", and the group page
-extras of 2026-12-03 "discord" / "mascot_name" / "mascot_lines" / "mascot_picture" / "scheme", see ``update``); the built-in three are in DEFAULTS and can't be removed (their colour and name
+extras of 2026-12-03 "discord" / "mascot_name" / "mascot_lines" / "mascot_picture" / "scheme", and
+"site_hidden" (2026-12-10), see ``update``); the built-in three are in DEFAULTS and can't be removed (their colour and name
 can be changed). Removing a custom group moves its people to Friends.
 
 Per server (many servers, 2026-12-03): kv ``groups`` is each server's own (flavrpromo/store.py), so the
@@ -144,7 +145,11 @@ BLURB_MAX = 300             # letters; the website's limit too (vtuberhq/sitedat
 # "scheme" (2026-12-03): the group's own colour scheme on its website pages (vtuberhq-site
 # vtuberhq/themes.py keys, the same names as this bot's article schemes in flavrpromo/schemes.py, e.g.
 # "ocean"; "" = the website's own). The bot doesn't use it itself; sitelink.SCHEME_RE checks its shape.
-EXTRAS: Dict[str, Any] = {"discord": "", "mascot_name": "", "mascot_lines": [], "mascot_picture": "", "scheme": ""}
+# "site_hidden" (Sen 2026-12-10): True keeps the group off every public website page (the built-in
+# Friends / Community can't be removed, and several "friends" groups could show the same people twice).
+# Set with /group website here or the website's group page; the bot itself still posts for the group.
+EXTRAS: Dict[str, Any] = {"discord": "", "mascot_name": "", "mascot_lines": [], "mascot_picture": "", "scheme": "",
+                          "site_hidden": False}
 MASCOT_NAME_MAX = 40        # letters
 MASCOT_LINE_MAX = 140       # letters per speech bubble line
 MAX_MASCOT_LINES = 12

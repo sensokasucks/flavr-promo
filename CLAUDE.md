@@ -64,6 +64,8 @@ Rules
   stream thumbnails, wrap pictures (bot.py `_recap_for_site`) and the week board with clickable spots
   (`CalendarPoster.site_board`, render `_spot` / `Screenshotter.png_spots`); fields = vtuberhq-site docs/SYNC.md
   "Automatic pictures".
+  Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
+  sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive"
   (wiki, edits, pictures, and since the website's writer role: articles, writers; a new kind goes in

@@ -1507,7 +1507,8 @@ class PromoBot(discord.Client):
                 return
             shown = groups.name(g)
             if not groups.remove(g):
-                await inter.response.send_message("FlaVR, Friends and Community stay (you can rename them with /group edit).",
+                await inter.response.send_message("FlaVR, Friends and Community stay (you can rename them with /group edit, "
+                                                  "or keep one off the website with /group website).",
                                                   ephemeral=True)
                 return
             moved = bot.store.move_group(g, "friends")
@@ -1516,6 +1517,23 @@ class PromoBot(discord.Client):
             await inter.response.send_message(f"Removed {shown}; {moved} person/people moved to Friends.",
                                               ephemeral=True)
 
+        # /group website: show or hide a group on the website (groups.EXTRAS "site_hidden", Sen
+        # 2026-12-10). Sent with the next website push (sitelink.build_snapshot); the website's group
+        # page has the same switch. Discord posts for the group carry on either way.
+        @group_cmd.command(name="website", description="Show or hide a group on the website (FlaVR, Friends and Community too)")
+        @app_commands.autocomplete(group=group_auto)
+        @app_commands.describe(shown="On = on the website, Off = hidden from every website page")
+        async def group_website(inter: discord.Interaction, group: str, shown: bool):
+            if not await managers_only(inter):
+                return
+            g = await pick_group(inter, group)
+            if g is None:
+                return
+            groups.update(g, site_hidden=not shown)
+            await inter.response.send_message(
+                f"**{groups.name(g)}** is {'on the website again' if shown else 'hidden from the website'} "
+                "after the next website update (a few minutes). Discord posts carry on as before.", ephemeral=True)
+
         @group_cmd.command(name="list", description="All groups, how many people, and their channels")
         async def group_list(inter: discord.Interaction):
             people = bot.store.people()
@@ -1523,7 +1541,8 @@ class PromoBot(discord.Client):
             for k, info in groups.all_groups().items():
                 n = sum(1 for p in people if p["grp"] == k)
                 live_ch, cal_ch = bot.store.get(f"live_channel.{k}"), bot.store.get(f"calendar_channel.{k}")
-                lines.append(f"**{info['name']}** ({info['colour']}{', built in' if info['builtin'] else ''}): "
+                lines.append(f"**{info['name']}** ({info['colour']}{', built in' if info['builtin'] else ''}"
+                             f"{', hidden from the website' if info.get('site_hidden') else ''}): "
                              f"{n} people · go-live {f'<#{live_ch}>' if live_ch else 'not set'} · "
                              f"calendar {f'<#{cal_ch}>' if cal_ch else 'not set'}")
             await inter.response.send_message("\n".join(lines)[:1900], ephemeral=True, allowed_mentions=NO_PINGS)
