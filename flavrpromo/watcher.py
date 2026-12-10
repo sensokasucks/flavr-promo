@@ -42,6 +42,9 @@ only for ACTIVE people (owner 2026-11-20): someone the free checks saw stream or
 those days (store.last_activity), and only once per new activity: kv "yt_backfill.<start>"
 remembers {person id: when checked}. ``everyone=True`` (/calendar refresh by hand) asks everyone.
 
+After each YouTube check the website's series that are due are read too (flavrpromo/series.py
+``refresh``: a talent's own playlists, the titles of videos they linked together), a few per check.
+
 What happens on a change is the bot's business (flavrpromo/bot.py ``LivePoster``): ``on_start``
 posts in the person's group channel and returns where, ``on_change`` edits it when the
 platforms, title or game change (games of one stream: flavrpromo/games.py), ``on_end`` edits it to "was live" with the length and VOD. Sessions
@@ -152,6 +155,12 @@ class Watcher:
                 items = [dict(i, key=i.get("video_id") or i.get("url")) for i in upcoming.get(a["platform_id"], [])
                          if i.get("at")]
                 await self._save_scheduled(a["person_id"], "youtube", items)
+            # the website's series (flavrpromo/series.py): read the playlists / video titles that are due
+            try:
+                from . import series
+                await series.refresh(self.store, checker, self.clock())
+            except Exception:
+                log.exception("series refresh failed")
         await self.reconcile()
 
     async def _save_scheduled(self, person_id: int, platform: str, items: List[Dict[str, Any]]) -> None:

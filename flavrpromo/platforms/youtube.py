@@ -18,6 +18,10 @@ streamer keeps the VOD public.
 Community posts (``videos``, flavrpromo/promo.py): one videos.list per check for the streams members
 added to the community calendar, to follow each from scheduled to live to finished.
 
+Series on the website (flavrpromo/series.py, Sen 2026-12-10): ``playlist_info`` (playlists.list, 1
+unit), ``playlist_items`` (playlistItems.list, 1 unit per 50) and ``video_facts`` (videos.list, 1 unit per
+50) read a talent's own playlist or the titles of the videos they linked together; at most every 12 h each.
+
 Videos already known to be over are remembered (``_done``) and never asked about again.
 
 Waiting rooms made long ahead (Sen 2026-11-20: Amanda's Nov 22 stream, made Oct 22, never showed):
@@ -196,6 +200,51 @@ class YouTube:
                                                   "maxResults": "50"})
         return [str((i.get("contentDetails") or {}).get("videoId") or "") for i in data.get("items") or []
                 if (i.get("contentDetails") or {}).get("videoId")]
+
+    # ── series on the website (flavrpromo/series.py, Sen 2026-12-10) ──
+    async def playlist_info(self, playlist_id: str) -> Optional[Dict[str, str]]:
+        """A playlist's owner and name (playlists.list, 1 quota unit): {"channel_id", "title"}, or None
+        when YouTube doesn't know it (private or deleted)."""
+        data = await self._api("/playlists", {"part": "snippet", "id": playlist_id, "maxResults": "1"})
+        items = data.get("items") or []
+        if not items:
+            return None
+        sn = items[0].get("snippet") or {}
+        return {"channel_id": str(sn.get("channelId") or ""), "title": str(sn.get("title") or "")}
+
+    async def playlist_items(self, playlist_id: str, limit: int = 200) -> List[Dict[str, Any]]:
+        """A playlist's videos in ITS order (playlistItems.list, 1 quota unit per 50): [{video_id, title,
+        at (when the video was published, unix s), thumb}]. Private and deleted videos are left out
+        (YouTube gives them no publish time)."""
+        out: List[Dict[str, Any]] = []
+        token = ""
+        while len(out) < limit:
+            params = {"part": "snippet,contentDetails", "playlistId": playlist_id, "maxResults": "50"}
+            if token:
+                params["pageToken"] = token
+            data = await self._api("/playlistItems", params)
+            for it in data.get("items") or []:
+                cd, sn = it.get("contentDetails") or {}, it.get("snippet") or {}
+                vid, published = str(cd.get("videoId") or ""), str(cd.get("videoPublishedAt") or "")
+                if vid and published:
+                    out.append({"video_id": vid, "title": str(sn.get("title") or ""), "at": iso_ts(published) or 0,
+                                "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"})
+            token = str(data.get("nextPageToken") or "")
+            if not token:
+                break
+        return out[:limit]
+
+    async def video_facts(self, ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Title, publish time and picture of some videos (videos.list, 1 quota unit per 50):
+        {video id: {"title", "at", "thumb"}}; a video YouTube doesn't answer for is missing."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for part in chunks(list(ids), 50):
+            data = await self._api("/videos", {"part": "snippet", "id": ",".join(part)})
+            for v in data.get("items") or []:
+                vid, sn = str(v.get("id") or ""), v.get("snippet") or {}
+                out[vid] = {"title": str(sn.get("title") or ""), "at": iso_ts(str(sn.get("publishedAt") or "")) or 0,
+                            "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}
+        return out
 
     async def search_upcoming(self, channel_id: str) -> List[str]:
         """The channel's scheduled streams straight from YouTube's search (100 quota units): video ids."""

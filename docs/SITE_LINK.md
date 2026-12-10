@@ -199,3 +199,26 @@ nothing is known about yet is looked up on IGDB by the website link itself, at m
 carries `stats` (the last 30 days: streams, minutes, longest stream in minutes, the game played longest;
 `null` when they didn't stream) and `partners` (people they had confirmed collabs with in the last 90 days,
 `[{"id", "times"}]`, most often first). Fields: vtuberhq-site docs/SYNC.md.
+
+## Uploads, series and premieres (Sen 2026-12-10)
+
+For the website's feature `videos` (vtuberhq-site docs/SYNC.md "Uploads and series"), each talent also
+carries:
+
+* `uploads`: their videos, Shorts, premieres that already played and Twitch highlights of the last 60
+  days, newest first (the `uploads` table the reviews' "Also this week" already uses; no extra quota).
+* `series`: a named set of videos shown as one card with its episodes in order. The bot makes
+  **playthroughs** by itself (a game streamed with a VOD on 3 or more streams in the last year, oldest VOD
+  = Part 1; Just Chatting never). Talents add their own on the website's **My series** page: a **YouTube
+  playlist** of their own channel, or **videos linked by hand** (any https video links, in their order).
+  Those arrive as the edits `series_add` / `series_update` / `series_remove`; hiding a playthrough is
+  `series_hide`. Who may: the same people as any profile change (the talent, a manager, the owner, the
+  talent's email sign-in).
+* `premiere: true` on a planned, live or finished stream that is a YouTube premiere. The Discord week
+  board tags those PREMIERE too.
+
+The watcher (data half) reads a series' playlist after its next YouTube check, then every 12 hours:
+`playlists.list` (1 quota unit) to check the playlist belongs to one of the talent's own YouTube channels,
+then `playlistItems.list` (1 unit per 50 videos, at most 200). A playlist of another channel is refused
+with a note the talent sees on My series. Hand-linked YouTube videos get their titles once
+(`videos.list`, 1 unit per 50). Code: `flavrpromo/series.py`; rows in the `series` table.

@@ -72,6 +72,11 @@ Rules
   Talent page extras (Sen 2026-12-10): past streams carry "played" (segments in order) and "peak"; games carry
   IGDB's link / genres / year / cover (gameinfo.cached; cover = an automatic picture, kind "cover") and their
   newest VODs; talents carry 30-day "stats" and collab "partners" (confirmed collabs, 90 days); `SiteLink._game_lookups` asks IGDB about at most GAME_LOOKUPS_PER_ROUND games a round (never asked, or a row older than gameinfo.DETAIL); the website's `games_recheck` (owner only, kv RECHECK_KEY) re-asks every game without a cover once.
+  Uploads, series and premieres (Sen 2026-12-10, website feature "videos"; `flavrpromo/series.py`, `sitelink._videos`):
+  talents carry "uploads" (table uploads) and "series" (automatic game playthroughs from VODs + the table "series"
+  rows the website's My series makes: a playlist of their OWN YouTube channel, or links put in order by hand);
+  series_* edits are checked like talent_update; the watcher (data half) reads due playlists after each YouTube
+  check (`series.refresh`, quota: 1 unit per 50 videos, every 12 h). Premieres: `store.premiere_ids`, Tile.premiere.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
