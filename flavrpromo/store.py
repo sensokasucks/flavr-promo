@@ -31,7 +31,17 @@ Tables
   uploads   videos that aren't streams (YouTube videos, Shorts, premieres; Twitch uploads and
             highlights), one row per video, for the week / weekend reviews' "Also this week" list.
             kind: "video" / "short" / "premiere" / "highlight". Filled by flavrpromo/watcher.py
-            (``record_uploads``) from what the platform checks already fetch.
+            (``record_uploads``) from what the platform checks already fetch. Since 2026-12-10 also the
+            website's "Uploads" row on talent pages (flavrpromo/sitelink.py ``_videos``).
+  series    (Sen 2026-12-10, the website's "Series": a named set of videos shown as one card with its
+            episodes in order) the series a talent made on the website's My series page, one row each.
+            key = the website's id ("s-" + 10 hex, made there), kind "playlist" (a YouTube playlist of
+            their own channel: playlist = its id, episodes filled by the watcher, flavrpromo/series.py)
+            or "manual" (episodes = the links they put in order, [{url, title}]; the watcher fills in
+            YouTube titles / times). state "waiting" (not fetched yet) / "ok" / "error" (note says why,
+            shown only on My series). Automatic playthroughs (one game's VODs) are NOT rows: they are
+            worked out at every push (flavrpromo/series.py ``playthroughs``); the ones a talent hid are
+            kept in kv series.HIDDEN_KEY. Master-list facts (shared by every server), like merch.
   collabs   possible and confirmed collab streams (flavrpromo/collabs.py, owner 2026-11-22): one row per
             stream of one person (person_id + start time ``at``; a scheduled item and the live stream
             that replaced it share the row because collabs.py matches within MATCH_WINDOW). partners is
@@ -232,6 +242,22 @@ CREATE TABLE IF NOT EXISTS uploads (
   length REAL NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uploads_key ON uploads(platform, video_id);
+CREATE TABLE IF NOT EXISTS series (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  person_id INTEGER NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  blurb TEXT NOT NULL DEFAULT '',
+  playlist TEXT NOT NULL DEFAULT '',
+  episodes TEXT NOT NULL DEFAULT '[]',
+  state TEXT NOT NULL DEFAULT 'waiting',
+  note TEXT NOT NULL DEFAULT '',
+  fetched_at REAL NOT NULL DEFAULT 0,
+  added_by TEXT NOT NULL DEFAULT '',
+  added_at REAL NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS series_key ON series(key);
 CREATE INDEX IF NOT EXISTS uploads_at ON uploads(at);
 CREATE TABLE IF NOT EXISTS manual_schedule (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -419,6 +445,14 @@ _FOLLOWED = "JOIN follows f ON f.person_id=p.id AND f.server_id=? "
 # them). Collab decisions are still one set for the whole bot (only the home server's owner gets asked). Its "?" (the server id) comes first in the arguments.
 _COLLAB = ("SELECT c.*, p.name, COALESCE(f.grp, '') AS grp FROM collabs c JOIN people p ON p.id=c.person_id "
            "LEFT JOIN follows f ON f.person_id=p.id AND f.server_id=? ")
+
+
+def _json_or(text: Any, default: Any) -> Any:
+    """``text`` read as JSON, or ``default`` when it isn't (a damaged row never stops a push)."""
+    try:
+        return json.loads(text) if text else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _jsonable(fields: Dict[str, Any]) -> Dict[str, Any]:
@@ -1525,6 +1559,86 @@ class Store:
             return [dict(r) for r in self._db.execute(
                 "SELECT u.*, p.name FROM uploads u JOIN people p ON p.id=u.person_id WHERE u.at >= ? AND u.at < ? "
                 "ORDER BY u.at", (a, b))]
+
+    def uploads_since(self, since: float, until: float) -> List[Dict[str, Any]]:
+        """Every person's non-stream videos published in [since, until), newest first (the website's
+        "Uploads" row, sitelink._videos). A premiere still waiting to play (at >= until) is left out:
+        it shows as a planned stream instead."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT * FROM uploads WHERE at >= ? AND at < ? ORDER BY at DESC", (since, until))]
+
+    def premiere_ids(self) -> set:
+        """YouTube video ids the watcher saw as premieres (uploads kind "premiere"). The calendar
+        (calendar.build_week) and the website push (sitelink._facts) mark a scheduled / live / finished
+        stream with one of these ids as a PREMIERE (Sen 2026-12-10: premieres as their own kind)."""
+        with self._lock:
+            return {str(r[0]) for r in self._db.execute(
+                "SELECT video_id FROM uploads WHERE platform='youtube' AND kind='premiere'")}
+
+    # ── series (the website's "Series", flavrpromo/series.py; table notes at the top) ──
+    def series_all(self) -> List[Dict[str, Any]]:
+        """Every series row, oldest first, episodes as a list (sitelink._videos, the watcher's refresh)."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute("SELECT * FROM series ORDER BY id")]
+        for r in rows:
+            r["episodes"] = _json_or(r.get("episodes"), [])
+        return rows
+
+    def series_get(self, key: str) -> Optional[Dict[str, Any]]:
+        """One series by the website's id, or None."""
+        with self._lock:
+            r = self._db.execute("SELECT * FROM series WHERE key=?", (key,)).fetchone()
+        if not r:
+            return None
+        out = dict(r)
+        out["episodes"] = _json_or(out.get("episodes"), [])
+        return out
+
+    def series_count(self, person_id: int) -> int:
+        with self._lock:
+            return int(self._db.execute("SELECT COUNT(*) FROM series WHERE person_id=?", (person_id,)).fetchone()[0])
+
+    def series_add(self, person_id: int, key: str, kind: str, title: str, blurb: str, playlist: str,
+                   episodes: List[Dict[str, Any]], by: str = "", now: Optional[float] = None) -> bool:
+        """A new series from the website (sitelink.EditApplier._series_add). False when that key is taken."""
+        with self._lock:
+            try:
+                self._db.execute("INSERT INTO series(person_id, key, kind, title, blurb, playlist, episodes, state, "
+                                 "added_by, added_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                 (person_id, key, kind, title, blurb, playlist, json.dumps(episodes), "waiting",
+                                  str(by), now or time.time()))
+            except sqlite3.IntegrityError:
+                return False
+            self._db.commit()
+        return True
+
+    def series_update(self, key: str, **fields: Any) -> None:
+        """Change one series (title, blurb, playlist, episodes (a list), state, note, fetched_at)."""
+        if not fields:
+            return
+        if "episodes" in fields:
+            fields["episodes"] = json.dumps(fields["episodes"])
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self._lock:
+            self._db.execute(f"UPDATE series SET {cols} WHERE key=?", (*fields.values(), key))
+            self._db.commit()
+
+    def series_remove(self, key: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM series WHERE key=?", (key,))
+            self._db.commit()
+
+    def playthrough_vods(self, since: float) -> List[Dict[str, Any]]:
+        """Finished streams with a VOD and the game(s) they played, since ``since``, oldest first:
+        [{id, person_id, game, started_at, ended_at, vod_url, vod_thumb, thumb, title}] (one row per
+        stream + game; series.playthroughs turns them into one series per person + game)."""
+        with self._lock:
+            return [dict(r) for r in self._db.execute(
+                "SELECT DISTINCT s.id, s.person_id, g.game, s.started_at, s.ended_at, s.vod_url, s.vod_thumb, "
+                "s.thumb, s.title FROM segments g JOIN sessions s ON s.id=g.session_id "
+                "WHERE s.ended_at IS NOT NULL AND s.vod_url != '' AND g.game != '' AND s.started_at >= ? "
+                "ORDER BY s.started_at", (since,))]
 
     # ── activity (for the reviews' one-time deep check, owner 2026-11-20) ──────
     # kv "activity": {person id: [unix s, ...]} = when the FREE checks saw a video of theirs appear (each

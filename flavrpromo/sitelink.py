@@ -40,6 +40,10 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            stream or null), streams (planned: platform schedules + /friend schedule weekly times for
            the next AHEAD_DAYS days, collab = a confirmed collab), past (finished in the last
            BEHIND_DAYS days, url = the VOD when there is one). Times are unix seconds.
+  videos (Sen 2026-12-10, the website's feature "videos"; ``_videos``) uploads (their recent videos,
+           Shorts, played premieres, Twitch highlights) and series (automatic game playthroughs from their
+           VODs + the playlists / hand-linked videos they set up on the website's My series page;
+           flavrpromo/series.py); live / streams / past carry "premiere" (a YouTube premiere, store.premiere_ids)
   pictures (2026-12-03) picture, banner, schedule_picture: names of pictures uploaded on the website
            ("<32 hex>.webp"; people.picture / banner / schedule_pic), schedule_until (people.schedule_until)
   community (2026-12-03, ``_community``) the community calendar's streams (flavrpromo/promo.py) of the
@@ -71,6 +75,9 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                hex) for that talent, kept in kv EMAIL_LINKS_KEY, never as discord_user.
   by = an email person         only talent_update / promo_add / promo_update / promo_remove / talent_picture
                                (EMAIL_OPS) of the ONE talent linked to them; nothing else.
+  series_add / series_update / series_remove / series_hide   like talent_update (the talent, a manager,
+                               the owner, or the talent's email sign-in): the website's My series page
+                               (flavrpromo/series.py; series_hide only for automatic playthroughs)
   games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
@@ -145,7 +152,8 @@ EMAIL_PERSON_RE = re.compile(r"^m[0-9a-f]{16}$")
 EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id}; shared (store.SHARED_KEYS "site_")
 # what an email-linked talent may do on their own page (the talent's own edits; community_public stays
 # Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
-EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture")
+EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture",
+             "series_add", "series_update", "series_remove", "series_hide")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -165,6 +173,9 @@ PARTNER_DAYS, MAX_PARTNERS = 90, 6   # "Streams with": collabs this far back, at
 GAME_LOOKUPS_PER_ROUND = 3   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
 GAME_RECHECK_PER_ROUND = 8   # ... while the site admin's "Look for game covers again" runs (kv RECHECK_KEY)
 RECHECK_KEY = "site_games_recheck"   # kv {"at": when asked, "asked": [game names done]}; shared ("site_")
+UPLOADS_DAYS, MAX_UPLOADS = 60, 12   # the website's Uploads row: this far back, at most this many (sitedata.MAX_UPLOADS)
+MAX_SERIES = 16              # series per talent in one push (playthroughs + their own; sitedata.SERIES_MAX)
+EP_THUMBS = 12               # episodes per series sent with a picture (the newest ones)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
@@ -280,6 +291,13 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
         tz = ZoneInfo("UTC")
     raw = store.site_facts(now, AHEAD_DAYS * 86400, BEHIND_DAYS * 86400, now - GAMES_DAYS * 86400)
     out: Dict[int, Dict[str, Any]] = {}
+    # premieres (Sen 2026-12-10: "premieres on the calendar as their own kind"): YouTube videos the watcher
+    # saw as premieres; a stream / waiting room with one of these ids is marked "premiere" for the website
+    from .series import youtube_id
+    prem = store.premiere_ids()
+
+    def is_premiere(url: str, key: str = "") -> bool:
+        return bool(prem) and ((key in prem) or (youtube_id(url or "") in prem))
 
     def one(pid: int) -> Dict[str, Any]:
         return out.setdefault(int(pid), {"live": None, "streams": [], "past": [], "games": [], "signoffs": []})
@@ -292,7 +310,8 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
             f["live"] = {"title": (r.get("title") or "")[:TITLE_LEN], "url": r.get("url") or "",
                          "game": (r.get("game") or "")[:GAME_LEN], "since": int(r["started_at"]),
                          "platforms": _json_list(r.get("platforms")),
-                         "thumb": _thumb(auto, r.get("thumb") or "", live=True)}
+                         "thumb": _thumb(auto, r.get("thumb") or "", live=True),
+                         "premiere": is_premiere(r.get("url") or "")}
     # each finished stream's games in the order played, minutes each, a game played twice in a row
     # counted once ("Just Chatting 17 min → Overwatch 5 h 42 min" on the website's wrap cards)
     played: Dict[int, List[Dict[str, Any]]] = {}
@@ -314,7 +333,8 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                               "thumb": _thumb(auto, r.get("vod_thumb") or r.get("thumb") or ""),
                               "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else "",
                               "played": played.get(int(r["id"]), [])[:MAX_PLAYED] if r.get("id") else [],
-                              "peak": int(r.get("viewers") or 0)})
+                              "peak": int(r.get("viewers") or 0),
+                              "premiere": is_premiere(r.get("vod_url") or r.get("url") or "")})
     # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
     planned = [dict(r) for r in raw["planned"]]
     today = datetime.fromtimestamp(now, tz).date()
@@ -353,7 +373,9 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
             f["streams"].append({"at": int(at), "title": (r.get("title") or "")[:TITLE_LEN],
                                  "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
                                  "platform": r.get("platform") or "", "collab": collab(pid, at),
-                                 "thumb": _thumb(auto, r.get("thumb") or "")})
+                                 "thumb": _thumb(auto, r.get("thumb") or ""),
+                                 "premiere": r.get("platform") == "youtube" and is_premiere(r.get("url") or "",
+                                                                                             str(r.get("item_key") or ""))})
     # the newest VODs of each game, per person (the website's "Games": VODs of each game)
     vods: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
     for v in raw.get("game_vods", []):
@@ -408,6 +430,77 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
     for pid, counts in together.items():
         best = sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_PARTNERS]
         one(pid)["partners"] = [{"id": str(b), "times": n} for b, n in best]
+    for pid, extra in _videos(store, now, auto).items():
+        one(pid).update(extra)
+    return out
+
+
+def _episode(e: Dict[str, Any], n: int, auto: Optional["AutoPictures"], with_thumb: bool) -> Dict[str, Any]:
+    """One episode for the push: {"n" (its number in the series, from 1), "at", "title", "url", "thumb"}."""
+    return {"n": n, "at": int(e.get("at") or 0), "title": str(e.get("title") or "")[:TITLE_LEN],
+            "url": str(e.get("url") or ""), "thumb": _thumb(auto, e.get("thumb") or "") if with_thumb else ""}
+
+
+def _videos(store: Store, now: float, auto: Optional["AutoPictures"]) -> Dict[int, Dict[str, Any]]:
+    """The website's "Uploads" row and "Series" (Sen 2026-12-10, vtuberhq-site feature "videos"; its
+    docs/SYNC.md "Uploads and series"), by person id: {"uploads": [...], "series": [...]}.
+      uploads  their videos, Shorts, premieres (already played) and Twitch highlights of the last
+               UPLOADS_DAYS days, newest first, at most MAX_UPLOADS (store table "uploads", which the
+               watcher fills from the checks it already makes: no extra quota)
+      series   the automatic playthroughs (series.playthroughs) and the ones they made on the website's
+               My series (store table "series"): {id, kind, title, blurb, game, link, state, note, hidden,
+               count, episodes [{n, at, title, url, thumb}]}. At most series.MAX_EPISODES episodes each
+               (a playthrough's newest, a playlist's first, as the playlist runs); only the newest
+               EP_THUMBS episodes get a picture, to keep the picture fetching small."""
+    from . import series
+    out: Dict[int, Dict[str, Any]] = {}
+
+    def one(pid: int) -> Dict[str, Any]:
+        return out.setdefault(int(pid), {"uploads": [], "series": []})
+
+    ups = store.uploads_since(now - UPLOADS_DAYS * 86400, now)
+    for u in ups:
+        f = one(u["person_id"])
+        if len(f["uploads"]) < MAX_UPLOADS and u.get("url"):
+            f["uploads"].append({"at": int(u["at"]), "kind": u["kind"], "title": (u.get("title") or "")[:TITLE_LEN],
+                                 "url": u["url"], "thumb": _thumb(auto, u.get("thumb") or ""),
+                                 "length": int(float(u.get("length") or 0))})
+
+    def pack(sid: str, kind: str, title: str, eps: List[Dict[str, Any]], newest_last: bool, **more: Any) -> Dict[str, Any]:
+        numbered = list(enumerate(eps, start=1))
+        if len(numbered) > series.MAX_EPISODES:
+            numbered = numbered[-series.MAX_EPISODES:] if newest_last else numbered[:series.MAX_EPISODES]
+        by_time = sorted(numbered, key=lambda x: -int(x[1].get("at") or 0))
+        pictured = {n for n, _ in by_time[:EP_THUMBS]}
+        return {"id": sid, "kind": kind, "title": title, "blurb": "", "game": "", "link": "", "state": "ok",
+                "note": "", "hidden": False, "count": len(eps), **more,
+                "episodes": [_episode(e, n, auto, n in pictured) for n, e in numbered]}
+
+    for pid, autos in series.playthroughs(store, now).items():
+        for a in autos:
+            one(pid)["series"].append(pack(a["id"], "playthrough", a["title"], a["episodes"], True,
+                                           game=a["game"], hidden=a["hidden"]))
+    rows = store.series_all()
+    if rows:
+        # what the bot already knows about a linked video (its own VODs and uploads), for a manual
+        # series' links the talent gave no title and YouTube wasn't asked about (Twitch VODs and the like)
+        known: Dict[str, Dict[str, Any]] = {}
+        for v in store.playthrough_vods(0):
+            known.setdefault(v["vod_url"], {"title": v.get("title") or "", "at": v["started_at"],
+                                            "thumb": v.get("vod_thumb") or v.get("thumb") or ""})
+        for u in store.uploads_since(0, now + 86400 * 365):
+            known.setdefault(u["url"], {"title": u.get("title") or "", "at": u["at"], "thumb": u.get("thumb") or ""})
+        for r in rows:
+            eps = []
+            for e in r["episodes"]:
+                k = known.get(e.get("url", ""), {})
+                eps.append({"url": e.get("url", ""), "title": e.get("title") or k.get("title") or "",
+                            "at": e.get("at") or k.get("at") or 0, "thumb": e.get("thumb") or k.get("thumb") or ""})
+            link = f"https://www.youtube.com/playlist?list={r['playlist']}" if r["kind"] == "playlist" else ""
+            if len(one(r["person_id"])["series"]) < MAX_SERIES:
+                one(r["person_id"])["series"].append(pack(
+                    r["key"], r["kind"], r["title"], eps, False, blurb=r["blurb"], link=link,
+                    playlist=r["playlist"], state=r["state"], note=r["note"]))
     return out
 
 
@@ -597,7 +690,8 @@ class EditApplier:
         elif op == "community_public":
             await self._community_public(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
-                    "talent_picture", "talent_link", "talent_email_link"):
+                    "talent_picture", "talent_link", "talent_email_link",
+                    "series_add", "series_update", "series_remove", "series_hide"):
             person = self._person(data.get("talent"))
             await self._may_change_talent(person, uid,
                                           manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
@@ -785,6 +879,80 @@ class EditApplier:
                 raise Refused("not understood")
             fields["schedule_until"] = until if name else 0
         self.store.set_pictures(person["id"], **fields)
+
+    # ── series (the website's My series page, Sen 2026-12-10; flavrpromo/series.py) ──
+    @staticmethod
+    def _series_fields(raw: Any, kind: str) -> Dict[str, Any]:
+        """A series_add / series_update's series, checked field by field (series.py limits); raises
+        Refused when anything is off, so nothing is half-saved."""
+        from . import series
+        if not isinstance(raw, dict):
+            raise Refused("not understood")
+        title = _text(raw.get("title"), series.TITLE_MAX)
+        if not title:
+            raise Refused("a series needs a name")
+        blurb = _text(raw.get("blurb", ""), series.BLURB_MAX, multiline=True)
+        if blurb is None:
+            raise Refused("not understood")
+        if kind == "playlist":
+            pl = raw.get("playlist")
+            if not isinstance(pl, str) or not series.PLAYLIST_RE.match(pl):
+                raise Refused("that isn't a YouTube playlist")
+            return {"title": title, "blurb": blurb, "playlist": pl, "episodes": []}
+        eps = series.clean_episodes(raw.get("episodes"))
+        if eps is None:
+            raise Refused("an episode link isn't an https:// link")
+        if not eps:
+            raise Refused("a series needs at least one video")
+        return {"title": title, "blurb": blurb, "playlist": "", "episodes": eps}
+
+    def _own_series(self, person: Dict[str, Any], sid: Any) -> Dict[str, Any]:
+        """The series ``sid`` of this talent (a website-made one), or Refused."""
+        row = self.store.series_get(sid) if isinstance(sid, str) else None
+        if row is None or int(row["person_id"]) != int(person["id"]):
+            raise Refused("that series is gone")
+        return row
+
+    async def _series_add(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A new playlist or manual series (the website's id "s-" + 10 hex). Read by the watcher's next
+        YouTube check (series.refresh), which also checks a playlist is the talent's own."""
+        from . import series
+        raw = data.get("series")
+        sid, kind = (raw.get("id"), raw.get("kind")) if isinstance(raw, dict) else (None, None)
+        if not isinstance(sid, str) or not series.KEY_RE.match(sid) or kind not in series.KINDS:
+            raise Refused("not understood")
+        if self.store.series_count(person["id"]) >= series.MAX_OWN:
+            raise Refused(f"at most {series.MAX_OWN} series; remove one first")
+        f = self._series_fields(raw, kind)
+        if not self.store.series_add(person["id"], sid, kind, f["title"], f["blurb"], f["playlist"], f["episodes"],
+                                     by=str(uid) if uid else "email"):
+            raise Refused("that series is already there")
+
+    async def _series_update(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A changed series: name, words, and its playlist or its videos (the kind never changes). Its
+        videos are looked at again (state "waiting")."""
+        raw = data.get("series")
+        row = self._own_series(person, raw.get("id") if isinstance(raw, dict) else None)
+        f = self._series_fields(raw, row["kind"])
+        again = f["playlist"] != row["playlist"] or [e["url"] for e in f["episodes"]] != [e.get("url") for e in row["episodes"]] \
+            or [e["title"] for e in f["episodes"]] != [e.get("title") for e in row["episodes"]]
+        changes: Dict[str, Any] = {"title": f["title"], "blurb": f["blurb"]}
+        if again:
+            changes.update(playlist=f["playlist"], episodes=f["episodes"] if row["kind"] == "manual" else row["episodes"],
+                           state="waiting", note="", fetched_at=0)
+        self.store.series_update(row["key"], **changes)
+
+    async def _series_remove(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        row = self._own_series(person, data.get("series"))
+        self.store.series_remove(row["key"])
+
+    async def _series_hide(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """Hide or show one automatic playthrough ("g-" id) on the website (kv series.HIDDEN_KEY)."""
+        from . import series
+        sid = data.get("series")
+        if not isinstance(sid, str) or not series.AUTO_RE.match(sid) or not isinstance(data.get("hidden"), bool):
+            raise Refused("not understood")
+        series.set_hidden(self.store, person["id"], sid, data["hidden"])
 
     async def _games_recheck(self, uid: int) -> None:
         """The site admin's "Look for game covers again" (vtuberhq-site dashboard.games_recheck, Sen
@@ -1174,6 +1342,10 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
         for game in t.get("games") or []:               # IGDB covers (talent page "Games")
             if PICTURE_NAME_RE.match(game.get("cover") or ""):
                 out[game["cover"]] = "cover"
+        # the website's Uploads row and series episodes (``_videos``): thumbnails like a stream's
+        for video in [*(t.get("uploads") or []), *(e for x in (t.get("series") or []) for e in x.get("episodes") or [])]:
+            if PICTURE_NAME_RE.match(video.get("thumb") or ""):
+                out[video["thumb"]] = "thumb"
     for g in snap.get("groups", []):
         if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
             out[g["board"]["picture"]] = "board"

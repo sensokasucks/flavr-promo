@@ -190,6 +190,7 @@ h1{display:flex;align-items:center;gap:18px;font-size:44px;letter-spacing:2px;fo
 .cotag{background:var(--collab);color:#231a00;box-shadow:0 0 8px #0008}
 .droptag,.adtag{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;color:#1a1400;letter-spacing:.5px;box-shadow:0 0 8px #0008}
 .droptag{background:#b6f03c} .adtag{background:#f5a524}
+.prtag{font-size:10px;font-weight:800;padding:2px 6px;border-radius:5px;letter-spacing:.5px;box-shadow:0 0 8px #0008;background:#7c5cff;color:#fff}
 .dh i{font-style:normal;font-size:11px;background:#b6f03c;color:#1a1400;padding:3px 5px;border-radius:6px;font-weight:800}
 .dh i{margin-left:auto} .dh em+i{margin-left:4px}
 .tags{max-width:calc(100% - 62px)}
@@ -319,6 +320,7 @@ def _tile(t: Tile, week: Week, img: Img) -> str:
     # merch & sponsors (flavrpromo/merch.py): MERCH DROP (lime) and SPONSORED · AD (amber), above the collab tag
     tags = "".join(f'<span class="{"droptag" if x == "MERCH DROP" else "adtag"}">{html.escape(x)}</span>'
                    for x in tag_texts(t)) + \
+           ('<span class="prtag">PREMIERE</span>' if getattr(t, "premiere", False) else "") + \
            ('<span class="cotag">COLLAB</span>' if t.collab else "") + \
            ('<span class="late">LATE NOTICE</span>' if week.recap and t.late else "")
     tags = f'<span class="tags">{tags}</span>' if tags else ""
@@ -352,7 +354,8 @@ def _row(t: Tile, week: Week, img: Img) -> str:
         when = f'<span class="t">{clock(t.at, week.tz)}</span>'
     # a merch drop / sponsored stream: a lime / amber edge on the small picture and a word before the game
     extra = (" drop" if t.drop else "") + (" ad" if t.sponsor else "")
-    what = ("DROP · " if t.drop else "") + (f"AD · " if t.sponsor else "")
+    what = ("DROP · " if t.drop else "") + (f"AD · " if t.sponsor else "") + \
+        ("PREMIERE · " if getattr(t, "premiere", False) else "")
     return (f'<div class="row {t.kind}{" collab" if t.collab else ""}{extra}"{_spot(t)}><span class="mini"{style}>{_plats(t)}</span><div>'
             f'<b>{html.escape(t.name)}</b>{when}<i>{html.escape(what)}{_with(t)}{html.escape(t.game or t.title)}</i></div></div>')
 

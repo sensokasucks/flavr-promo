@@ -35,6 +35,7 @@ Rules (from the plan doc, decided with the owner):
     ``remember_fix``: /friend game, the tall picture builder's game picker), planned streams too;
   * a confirmed collab (flavrpromo/collabs.py, owner 2026-11-22) carries its partners' names in
     ``Tile.collab``, and everything that draws the calendar highlights it;
+  * a YouTube premiere (Sen 2026-12-10) carries ``Tile.premiere`` (PREMIERE tag on the board);
   * merch & sponsors (flavrpromo/merch.py, owner 2026-12-02): a stream on a person's merch drop day
     carries ``Tile.drop`` (MERCH DROP), a stream they marked as sponsored ``Tile.sponsor`` + its ad
     label (SPONSORED · AD), and ``Week.drops`` names who drops merch on each day (the DROP chip).
@@ -88,6 +89,9 @@ class Tile:
     drop: List[str] = field(default_factory=list)
     sponsor: str = ""
     ad_label: str = ""
+    # a YouTube premiere (Sen 2026-12-10, "premieres on the boards as their own kind"): its video id is one
+    # the watcher saw as a premiere (store.premiere_ids); render.py tags it PREMIERE
+    premiere: bool = False
 
     @property
     def key(self) -> str:
@@ -208,6 +212,18 @@ def review_range(label: str, now: float, tz: ZoneInfo) -> tuple:
     return datetime(day.year, day.month, day.day, tzinfo=tz), n
 
 
+def _mark_premieres(store: Store, tiles: List[Tile]) -> None:
+    """Tile.premiere for every tile whose YouTube link (any platform link of it) is a premiere the
+    watcher saw (store.premiere_ids; uploads kind "premiere")."""
+    from .series import youtube_id
+    prem = store.premiere_ids()
+    if not prem:
+        return
+    for t in tiles:
+        urls = [t.url] + list(t.links.values())
+        t.premiere = any(youtube_id(u or "") in prem for u in urls)
+
+
 def build_week(store: Store, group: str, start: datetime, now: float, tz: ZoneInfo,
                recap: bool = False, days: int = 7, label: str = "") -> Week:
     """Everything on one group's calendar for ``days`` days from ``start`` (a Sunday 00:00 for the
@@ -277,6 +293,7 @@ def build_week(store: Store, group: str, start: datetime, now: float, tz: ZoneIn
     from . import collabs, merch, promo     # late imports: collabs and promo import from here
     collabs.mark(store, tiles)          # confirmed collabs get their partners' names (the highlight)
     merch.mark(store, tiles, tz)        # merch drop days and sponsored streams (their tags)
+    _mark_premieres(store, tiles)       # YouTube premieres get their own PREMIERE tag
     if group == promo.GROUP:
         tiles += promo.tiles(store, a, b, now, recap)
 
