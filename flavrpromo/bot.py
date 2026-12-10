@@ -963,6 +963,20 @@ class PromoBot(discord.Client):
             log.warning("recap picture failed: %s", e)
             return None
 
+    def _recap_for_site(self, session_id: Any, png: bytes) -> None:
+        """Keep the wrap picture for the website too (Sen 2026-12-10): DATA_DIR/site_auto under the
+        name sitelink.recap_key gives it, so the next push puts it on that finished stream (the group
+        page's "Recently" row and the calendar card). Only with the website link on."""
+        from pathlib import Path
+        from . import sitelink
+        if not sitelink.SiteLink.on(self.settings):
+            return
+        try:
+            auto = sitelink.AutoPictures(Path(self.settings.data_dir) / "site_auto")
+            auto.save(auto.name(sitelink.recap_key(session_id)), png)
+        except OSError as e:
+            log.info("couldn't keep the wrap picture for the website: %s", e)
+
     async def _end_here(self, person, session, line) -> None:
         """One server's "was live" edit. ``line``: the sign-off line ``post_end`` picked (or None)."""
         # the host's closing line; when it reads out the sign-off line, the card doesn't repeat it
@@ -978,6 +992,8 @@ class PromoBot(discord.Client):
         # the host's recap picture takes the stream picture's place on the card (sign-off shown on it too)
         recap = await self._recap_png(key, person, session, kw.get("content") or "",
                                       signoff.text(line) if line is not None else "") if key else None
+        if recap and session.get("id"):
+            self._recap_for_site(session["id"], recap)
         for msg in await self._messages(session):
             e = msg.embeds[0] if msg.embeds else discord.Embed()
             e.title = f"{person['name']} was live"

@@ -9,7 +9,8 @@ the bot runs:
                        file in it, so a copy can check itself
   data/flavr_promo.db  the database, copied with SQLite's own backup call (never the live file)
   data/...             every other file in DATA_DIR (the hosts' uploaded pictures and so on), except
-                       SKIP_DIRS: the picture cache (downloaded again when needed) and DATA_DIR/backups
+                       SKIP_DIRS: the picture cache (downloaded again when needed), DATA_DIR/backups and
+                       DATA_DIR/site_auto (the website's automatic pictures: made again, and the website keeps them)
   settings.env         the stack's settings as KEY=value lines (config.ENV_NAMES), tokens and keys
                        included, ready to paste into Portainer on the new machine. ONLY in a locked
                        file (a passphrase was given); a plain pack-up never holds secrets.
@@ -75,7 +76,7 @@ MAGIC = b"FPB1"
 PIECE = 1024 * 1024                     # bytes of archive per locked piece
 # folders in DATA_DIR that are NOT packed: the downloaded-picture cache, and the backups folder
 # (pack-ups made there by hand and the "before-master-list" safety copy; packing them would nest)
-SKIP_DIRS = ("cache", "backups")
+SKIP_DIRS = ("cache", "backups", "site_auto")      # site_auto: sitelink.AutoPictures, made again by itself
 # files next to the database that belong to the LIVE database, or are half-finished work
 SKIP_SUFFIXES = ("-wal", "-shm", "-journal", ".importing", ".tmp")
 # Restore from the Backups page (flavrpromo/backup_page.py). The running bot can't swap its own open

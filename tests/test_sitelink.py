@@ -416,3 +416,98 @@ async def test_group_scheme_from_the_website_is_kept_and_sent_back():
             pass
     await a.apply(edit("group_update", OWNER, group="flavr", scheme=""))         # back to the website's own
     assert groups.all_groups()["flavr"]["scheme"] == ""
+
+
+# ── automatic pictures (Sen 2026-12-10): avatars, thumbnails, wrap pictures, the week board ──
+async def test_automatic_pictures_fetched_named_and_sent(tmp_path):
+    """The snapshot names an automatic picture only once its file is in DATA_DIR/site_auto; the round
+    fetches the wanted platform pictures, and the next one sends what the website lacks with its kind.
+    The week board comes with its clickable spots; a wrap picture lands on its finished stream."""
+    from flavrpromo.sitelink import AutoPictures, auto_in_use, avatar_url, recap_key
+    s, mochi, kuro = world()
+    now = time.time()
+    s.add_account(mochi, "youtube", "@mochiyt")
+    acc = next(a for a in s.person("Mochi")["accounts"] if a["platform"] == "youtube")
+    s.set_account_info(acc["id"], avatar="https://yt3.ggpht.com/abc=s88-c-k-c0x00ffffff-no-rj")
+    assert avatar_url(s.person("Mochi")) == "https://yt3.ggpht.com/abc=s400-c-k-c0x00ffffff-no-rj"
+    done = s.start_session(mochi, now - 9000, title="Farm day", thumb="https://i.ytimg.com/vi/x/hqdefault.jpg")
+    s.update_session(done, ended_at=now - 3000)
+    s.replace_scheduled(mochi, "twitch", [{"key": "a", "at": now + 7200, "title": "Art night",
+                                           "thumb": "https://static-cdn.jtvnw.net/ttv-boxart/1-285x380.jpg"},
+                                          {"key": "b", "at": now + 90000, "title": "Waiting room",
+                                           "thumb": "https://i.ytimg.com/vi/w/hqdefault.jpg"}], now=now - 60)
+    auto = AutoPictures(tmp_path / "site_auto")
+    auto.save(auto.name(recap_key(done)), b"PNG-wrap")          # bot.py _end_here keeps it like this
+
+    class Images:
+        async def fetch(self, url):
+            f = tmp_path / ("img" + str(abs(hash(url))))
+            f.write_bytes(b"JPG:" + url.encode())
+            return f
+
+    class Boards:
+        async def site_board(self, group, last_sig):
+            if group != "flavr" or last_sig == "sig1":
+                return None
+            return "2026-12-06", "sig1", b"PNG-board", [{"x": 0.1, "y": 0.2, "w": 0.2, "h": 0.3, "talent": str(mochi),
+                                                         "url": "https://twitch.tv/mochitv", "label": "Mochi · 7 PM"}]
+
+    sent = {}
+
+    class AutoSite(FakeSite):
+        def request(self, method, url, data=None, headers=None):
+            path = url.split("example.test", 1)[1]
+            if "/api/sync/picture/" not in path and path != "/api/sync/snapshot":
+                return super().request(method, url, data, headers)
+            site = self
+
+            class Resp:
+                status = 200
+
+                async def text(self):
+                    if path == "/api/sync/snapshot":
+                        snap = json.loads(data)
+                        site.pushes.append(snap)
+                        return json.dumps({"ok": True, "missing_pictures": sorted(auto_in_use(snap))})
+                    sent[path] = data
+                    return '{"ok": true}'
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *a):
+                    return False
+            return Resp()
+
+    settings = type("S", (), {"site_url": "https://example.test", "site_sync_key": "k" * 40,
+                              "site_access_id": "id.access", "site_access_secret": "secret",
+                              "site_every": 60, "test_mode": False, "guild_id": HOME})()
+    site = AutoSite("k" * 40, [])
+    link = SiteLink(settings, s, EditApplier(s, OWNER, manages_other_only), http=site,
+                    auto=auto, images=Images(), boards=Boards())
+    await link.tick()
+    first = next(t for t in site.pushes[0]["talents"] if t["name"] == "Mochi")
+    assert first["auto_picture"] == ""                              # not fetched yet: not named
+    assert first["past"][0]["recap"] == auto.name(recap_key(done))
+    link._last_push = 0
+    await link.tick()                                               # fetched last round: named and sent now
+    snap = site.pushes[-1]
+    m = next(t for t in snap["talents"] if t["name"] == "Mochi")
+    assert m["auto_picture"] and m["past"][0]["thumb"]
+    art, room = sorted(m["streams"], key=lambda x: x["at"])
+    assert art["thumb"] == "" and room["thumb"]                     # a Twitch box art is no stream picture
+    board = next(g for g in snap["groups"] if g["key"] == "flavr")["board"]
+    assert board["week"] == "2026-12-06" and board["spots"][0]["url"] == "https://twitch.tv/mochitv"
+    kinds = {p.split("kind=")[1] for p in sent}
+    assert kinds == {"picture", "thumb", "recap", "board"}
+    assert sent[f"/api/sync/picture/{board['picture']}?kind=board"] == b"PNG-board"
+    assert json.dumps(snap)
+
+
+def test_board_boxes_carry_their_stream_key():
+    """render.py marks every stream box with data-spot = Tile.key (Screenshotter.png_spots reads them
+    for the website's clickable board)."""
+    from flavrpromo import render
+    from flavrpromo.calendar import Tile
+    t = Tile(kind="scheduled", name="Mochi", at=1796300000.0, person_id=7)
+    assert f'data-spot="{t.key}"' in render._spot(t)
