@@ -390,7 +390,11 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                    "blurb": g.get("blurb") or "", "colour": g.get("colour") or "",
                    "discord": g.get("discord") or "", "mascot_name": g.get("mascot_name") or "",
                    "mascot_lines": list(g.get("mascot_lines") or []), "mascot_picture": g.get("mascot_picture") or "",
-                   "scheme": g.get("scheme") or "", "board": _board(store, auto, sk)}
+                   "scheme": g.get("scheme") or "",
+                   # hidden from the website (groups.EXTRAS, /group website): still sent, so the
+                   # website's dashboard can show it again; its public pages leave it out
+                   "site_hidden": bool(g.get("site_hidden")),
+                   "board": _board(store, auto, sk)}
                   for sk, g in gm.info.items() if gm.by_site[sk][0]]
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
     for r in store.merch():
@@ -564,6 +568,10 @@ class EditApplier:
             if not isinstance(pic, str) or (pic and not PICTURE_NAME_RE.match(pic)):
                 raise Refused("not understood")
             out["mascot_picture"] = pic
+        if "site_hidden" in data:                # "Show this group on the website" (groups.EXTRAS)
+            if not isinstance(data["site_hidden"], bool):
+                raise Refused("not understood")
+            out["site_hidden"] = data["site_hidden"]
         if "scheme" in data:
             scheme = data["scheme"]
             if not isinstance(scheme, str) or (scheme and not SCHEME_RE.match(scheme)):
@@ -1177,6 +1185,8 @@ class SiteLink:
         for sk, (sid, key) in gm.by_site.items():
             if sid != home:
                 continue                         # other servers' boards: their own posters (not yet)
+            if gm.info[sk].get("site_hidden"):
+                continue                         # hidden from the website: no board to draw for it
             old = self.store.get(f"site_board.{sk}") or {}
             try:
                 made = await self.boards.site_board(key, old.get("sig") or "")

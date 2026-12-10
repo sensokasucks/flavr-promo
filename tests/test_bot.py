@@ -39,7 +39,7 @@ async def test_commands_register():
     host = next(c for c in bot.tree.get_commands() if c.name == "host")
     assert sorted(c.name for c in host.commands) == ["list", "picture", "preview", "setup"]
     group = next(c for c in bot.tree.get_commands() if c.name == "group")
-    assert sorted(c.name for c in group.commands) == ["add", "edit", "list", "remove"]
+    assert sorted(c.name for c in group.commands) == ["add", "edit", "list", "remove", "website"]
     setup = next(c for c in bot.tree.get_commands() if c.name == "setup")
     assert sorted(c.name for c in setup.commands) == ["calendar-channel", "day-posts", "live-channel", "review-times",
                                                       "share-style", "youtube-check"]
