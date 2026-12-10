@@ -76,6 +76,7 @@ from zoneinfo import ZoneInfo
 from .calendar import UPLOAD_ICONS, UPLOAD_NAMES, UPLOADS_HEAD, Tile, Week, build_week, changes, review_range, week_start
 from .share import X_STYLES, article, channel_url, discord_parts, x_posts
 from .render import COVER_H, COVER_W, ImageCache, Screenshotter, cover, day_card, logo_data_url, page
+from .render import clock as clock_text
 from . import collabs, groups, host_cards, host_picker, hosts, merch, talent
 from .collabs import with_text
 from .store import Store
@@ -280,6 +281,39 @@ class CalendarPoster:
             self.errors["picture"] = str(e) or type(e).__name__
             log.warning("calendar picture failed: %s", self.errors["picture"])
             return None
+
+    async def site_board(self, group: str, last_sig: str = "") -> Optional[Tuple[str, str, bytes, List[Dict[str, Any]]]]:
+        """This week's board for the website (Sen 2026-12-10; sitelink.SiteLink._boards): (week as
+        "YYYY-MM-DD" (its Sunday), signature, PNG, spots) or None when nothing changed since
+        ``last_sig`` or there's no Chromium. Drawn like the Discord post (the week's host look when the
+        post has one); spots = [{"x", "y", "w", "h" (fractions), "talent" (people.id as text), "url",
+        "label"}] for each stream on the picture (render._spot / Screenshotter.png_spots). While someone
+        is live it is drawn again every LIVE_REDRAW seconds, like the post (fresh live pictures)."""
+        if self.shooter is None or not hasattr(self.shooter, "png_spots"):
+            return None
+        now = self.clock()
+        start = self.week_of(0, now)
+        week = self.build(group, start)
+        live = any(t.kind == "live" for t in week.tiles())
+        sig = f"{start.date().isoformat()}:{week.signature()}" + (f":{int(now // LIVE_REDRAW)}" if live else "")
+        if sig == last_sig:
+            return None
+        await self.images.fetch_all(week)
+        post = self.store.get(f"calendar_post.{group}") or {}
+        host = self.board_host(str(post.get("host") or "")) if post.get("week") == start.date().isoformat() else ""
+        doc = (host_cards.board(host, week, self.images.data_url, logo=logo_data_url()) if host
+               else page(week, self.images.data_url, logo=logo_data_url()))
+        png, boxes = await self.shooter.png_spots(doc)
+        spots = []
+        for t in week.tiles():
+            box = boxes.get(t.key)
+            if not box:
+                continue                       # on the picture only as "+N more"
+            when = clock_text(t.at, self.tz) if t.kind != "live" else "live now"
+            label = f"{t.name} · {when}" + (f" · {t.title or t.game}" if (t.title or t.game) else "")
+            spots.append({"x": box[0], "y": box[1], "w": box[2], "h": box[3],
+                          "talent": str(t.person_id) if t.person_id else "", "url": t.url or "", "label": label[:140]})
+        return start.date().isoformat(), sig, png, spots
 
     async def cover_png(self, week: Week) -> Optional[bytes]:
         """The 5:2 X Article cover (render.cover), or None without Chromium. flavrpromo/web.py serves it."""

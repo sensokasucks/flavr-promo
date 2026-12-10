@@ -60,6 +60,10 @@ Rules
   Community streams on the website (2026-12-03): only people in kv "promo.public" (their own yes,
   `/community website` or the website's "community_public" edit, which only the talent themselves may
   make); the push never carries a poster's Discord name or id (`sitelink._community`).
+  Automatic pictures (2026-12-10, `sitelink.AutoPictures`, DATA_DIR/site_auto, not backed up): channel avatars,
+  stream thumbnails, wrap pictures (bot.py `_recap_for_site`) and the week board with clickable spots
+  (`CalendarPoster.site_board`, render `_spot` / `Screenshotter.png_spots`); fields = vtuberhq-site docs/SYNC.md
+  "Automatic pictures".
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive"
   (wiki, edits, pictures, and since the website's writer role: articles, writers; a new kind goes in

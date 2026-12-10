@@ -76,6 +76,12 @@ Runs in the DISCORD half (PROMO_ROLE discord or all; flavrpromo/__main__.py star
 after the bot is ready), because checking a manager needs Discord. Off while SITE_URL or SITE_SYNC_KEY
 is empty. The data half never touches it.
 
+Automatic pictures (Sen 2026-12-10, ``AutoPictures``): the push also names pictures this bot makes or copies
+(a talent's "auto_picture" = channel avatar, each stream's "thumb", a finished stream's "recap" = the
+host's wrap picture, a group's "board" = the week board with clickable "spots"); they are sent like a
+returned picture once the website lists them as missing (``_send_auto``). vtuberhq-site docs/SYNC.md
+"Automatic pictures" has the fields: keep the two in step.
+
 Pictures: the website keeps the files. This bot keeps a copy of every picture its data uses in
 DATA_DIR/site_pictures (``PictureCopies``; packed by the nightly backup like the rest of DATA_DIR):
 after each push it downloads the ones it lacks (GET /api/sync/picture/<name>), and sends back any the
@@ -149,6 +155,12 @@ PICTURE_FIELDS = {"picture": "picture", "banner": "banner", "schedule": "schedul
 COPIES_PER_ROUND = 10        # pictures downloaded / sent back per round at most (the rest next round)
 COPY_KEEP_DAYS = 365         # an unused picture copy is kept this long (plan doc archive: "pictures 1 yr")
 MAX_PICTURE = 8 * 1024 * 1024    # bytes: the website's upload limit (pictures.MAX_UPLOAD)
+# automatic pictures (Sen 2026-12-10, ``AutoPictures``): copies of platform pictures and pictures this bot draws
+AUTO_PER_ROUND = 12          # platform pictures fetched into DATA_DIR/site_auto per round at most
+AUTO_KEEP_DAYS = 14          # an automatic picture nothing asked for this long is deleted
+LIVE_THUMB_EVERY = 1800      # seconds: a live stream's thumbnail is taken again this often (a new name)
+# the website kinds of the automatic pictures (vtuberhq-site pictures.AUTO_KINDS + "picture" for the avatar)
+AUTO_KINDS = {"auto_picture": "picture", "thumb": "thumb", "recap": "recap", "board": "board"}
 ARCHIVE_BATCHES = 20         # archive answers per round at most (the website sends 200 of each kind per answer)
 RETURN_BATCH = 100           # wiki versions per send-back request (the website's sync.RETURN_BATCH)
 
@@ -232,9 +244,10 @@ def _json_list(text: Any) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
-def _facts(store: Store, now: float, tz_name: str) -> Dict[int, Dict[str, Any]]:
+def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"] = None) -> Dict[int, Dict[str, Any]]:
     """The talent page facts of every person (top of this file), by person id. One set of queries for
-    the whole master list (Store.site_facts), so a push stays cheap with many talents."""
+    the whole master list (Store.site_facts), so a push stays cheap with many talents. ``auto``: the
+    automatic pictures (each stream's "thumb", a finished one's "recap"); None = none sent."""
     from zoneinfo import ZoneInfo
     try:
         tz = ZoneInfo(tz_name or "UTC")
@@ -253,14 +266,17 @@ def _facts(store: Store, now: float, tz_name: str) -> Dict[int, Dict[str, Any]]:
         if f["live"] is None:
             f["live"] = {"title": (r.get("title") or "")[:TITLE_LEN], "url": r.get("url") or "",
                          "game": (r.get("game") or "")[:GAME_LEN], "since": int(r["started_at"]),
-                         "platforms": _json_list(r.get("platforms"))}
+                         "platforms": _json_list(r.get("platforms")),
+                         "thumb": _thumb(auto, r.get("thumb") or "", live=True)}
     for r in raw["past"]:
         started.setdefault(int(r["person_id"]), []).append(float(r["started_at"]))
         f = one(r["person_id"])
         if len(f["past"]) < MAX_PAST:
             f["past"].append({"at": int(r["started_at"]), "end": int(r["ended_at"] or 0),
                               "title": (r.get("title") or "")[:TITLE_LEN], "game": (r.get("game") or "")[:GAME_LEN],
-                              "url": r.get("vod_url") or r.get("url") or ""})
+                              "url": r.get("vod_url") or r.get("url") or "",
+                              "thumb": _thumb(auto, r.get("vod_thumb") or r.get("thumb") or ""),
+                              "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else ""})
     # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
     planned = [dict(r) for r in raw["planned"]]
     today = datetime.fromtimestamp(now, tz).date()
@@ -298,7 +314,8 @@ def _facts(store: Store, now: float, tz_name: str) -> Dict[int, Dict[str, Any]]:
         if len(f["streams"]) < MAX_STREAMS:
             f["streams"].append({"at": int(at), "title": (r.get("title") or "")[:TITLE_LEN],
                                  "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
-                                 "platform": r.get("platform") or "", "collab": collab(pid, at)})
+                                 "platform": r.get("platform") or "", "collab": collab(pid, at),
+                                 "thumb": _thumb(auto, r.get("thumb") or "")})
     for r in raw["games"]:
         f = one(r["person_id"])
         if len(f["games"]) < MAX_GAMES:
@@ -347,12 +364,25 @@ def _community(store: Store, gm: "GroupMap", now: float) -> List[Dict[str, Any]]
     return out
 
 
-def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None) -> Dict[str, Any]:
+def _board(store: Store, auto: Optional[AutoPictures], site_key_: str) -> Optional[Dict[str, Any]]:
+    """A group's "board" for the push: the week board SiteLink._boards last drew for it (kv
+    site_board.<website key>: {"picture", "week", "spots"}), or None (none yet, its file gone)."""
+    if auto is None:
+        return None
+    b = store.get(f"site_board.{site_key_}")
+    if not isinstance(b, dict) or not b.get("key") or not auto.use(b["key"]):
+        return None
+    return {"picture": auto.name(b["key"]), "week": b.get("week") or "", "spots": list(b.get("spots") or [])}
+
+
+def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None,
+                   auto: Optional[AutoPictures] = None) -> Dict[str, Any]:
     """Everything the website shows, in its push format (top of this file). ``test_server``: the
     TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none. ``tz``: the
-    bot's TZ setting (sent as "tz", and the zone the weekly /friend schedule times are in)."""
+    bot's TZ setting (sent as "tz", and the zone the weekly /friend schedule times are in).
+    ``auto``: the automatic pictures (avatar, thumbnails, wrap pictures, week boards; None = none)."""
     now = time.time() if now is None else now
-    facts = _facts(store, now, tz)
+    facts = _facts(store, now, tz, auto)
     gm = GroupMap(store)
     servers = [{"id": str(sid), "name": name, "test": bool(test_server) and sid == test_server}
                for sid, name in gm.server_names.items() if sid]
@@ -360,7 +390,7 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                    "blurb": g.get("blurb") or "", "colour": g.get("colour") or "",
                    "discord": g.get("discord") or "", "mascot_name": g.get("mascot_name") or "",
                    "mascot_lines": list(g.get("mascot_lines") or []), "mascot_picture": g.get("mascot_picture") or "",
-                   "scheme": g.get("scheme") or ""}
+                   "scheme": g.get("scheme") or "", "board": _board(store, auto, sk)}
                   for sk, g in gm.info.items() if gm.by_site[sk][0]]
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
     for r in store.merch():
@@ -386,6 +416,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "picture": p.get("picture") or "", "banner": p.get("banner") or "",
                         "schedule_picture": p.get("schedule_pic") or "",
                         "schedule_until": int(p.get("schedule_until") or 0),
+                        # the channel avatar, shown when they uploaded no picture (vtuberhq public_pages.face_name)
+                        "auto_picture": auto.use("avatar:" + avatar_url(p), avatar_url(p)) if auto is not None and avatar_url(p) else "",
                         # their own yes to community streams on the website (``_community``)
                         "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes})
     return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
@@ -739,6 +771,111 @@ class PictureCopies:
         return gone
 
 
+# ── automatic pictures (Sen 2026-12-10) ─────────────────────────────────
+class AutoPictures:
+    """DATA_DIR/site_auto: pictures the website shows without anyone uploading them (vtuberhq-site
+    docs/SYNC.md "Automatic pictures"): copies of each talent's channel avatar and of stream thumbnails
+    (fetched from the platforms' picture addresses the checks already found, the same ones the boards
+    use), the host's wrap / Stream Report picture of a finished stream (saved by bot.py ``_end_here``)
+    and the week board with where each stream sits on it (``SiteLink._boards``). Each has a website
+    picture name ("<32 hex>.webp") made from what it is (``name``), so the same thumbnail keeps one
+    name; the bytes stay as made (PNG / JPEG), the website re-saves them (pictures.process).
+
+    ``build_snapshot`` only names a picture once its file is here (``use``), and notes the platform
+    addresses it still lacks (``wanted``) for ``SiteLink._fetch_auto``. Nothing here is the only copy of
+    anything people made, so ``tidy`` drops files nobody asked for in AUTO_KEEP_DAYS."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.wanted: Dict[str, str] = {}     # name -> platform address, filled by ``use`` each snapshot
+
+    @staticmethod
+    def name(what: str) -> str:
+        """The website name for ``what`` ("thumb:<url>", "recap:<session id>", "board:<key>:<sig>")."""
+        return hashlib.md5(what.encode()).hexdigest() + ".webp"
+
+    def path(self, name: str) -> Optional[Path]:
+        return self.folder / name if PICTURE_NAME_RE.match(name or "") else None
+
+    def has(self, name: str) -> bool:
+        p = self.path(name)
+        return bool(p and p.is_file())
+
+    def save(self, name: str, data: bytes) -> None:
+        p = self.path(name)
+        if p is None or not data:
+            return
+        part = p.with_suffix(".part")
+        part.write_bytes(data)
+        part.replace(p)
+
+    def use(self, what: str, url: str = "") -> str:
+        """The name of ``what`` when its file is here ("" when not), and keeps it from ``tidy``. With
+        ``url`` (a platform picture), a missing file goes on ``wanted`` for the next fetch."""
+        name = self.name(what)
+        p = self.folder / name
+        if p.is_file():
+            try:
+                if time.time() - p.stat().st_mtime > 86400:
+                    p.touch()                   # still in use: tidy keeps it
+            except OSError:
+                pass
+            return name
+        if url:
+            self.wanted[name] = url
+        return ""
+
+    def tidy(self, now: Optional[float] = None) -> int:
+        """Delete pictures nothing asked for in AUTO_KEEP_DAYS (``use`` refreshes the date daily)."""
+        now = time.time() if now is None else now
+        gone = 0
+        for p in self.folder.glob("*.webp"):
+            try:
+                if p.stat().st_mtime < now - AUTO_KEEP_DAYS * 86400:
+                    p.unlink()
+                    gone += 1
+            except OSError:
+                pass
+        return gone
+
+
+def recap_key(session_id: Any) -> str:
+    """AutoPictures key of a finished stream's wrap picture (bot.py ``_end_here`` saves it, ``_facts``
+    names it on the stream)."""
+    return f"recap:{int(session_id)}"
+
+
+def avatar_url(person: Dict[str, Any]) -> str:
+    """The person's channel avatar address (main platform first; accounts.avatar from the checks),
+    asked at a size the website's 400 x 400 picture can use: YouTube's "=s88" becomes "=s400"
+    (Twitch's profile pictures are 300 x 300 already). "" when none."""
+    accs = sorted((a for a in person.get("accounts") or [] if a.get("avatar")),
+                  key=lambda a: a.get("platform") != (person.get("main_platform") or "youtube"))
+    if not accs:
+        return ""
+    url = str(accs[0]["avatar"])
+    return re.sub(r"=s(\d{2,3})(-|$)", r"=s400\2", url) if "ggpht.com" in url or "googleusercontent.com" in url else url
+
+
+def thumb_key(url: str, live: bool = False, now: Optional[float] = None) -> str:
+    """AutoPictures key of a stream thumbnail: its address without the query (YouTube's live
+    "?t=" changes every 5 minutes); a live one also gets the half hour, so it is taken again every
+    LIVE_THUMB_EVERY seconds while the stream goes on."""
+    base = url.split("?", 1)[0]
+    if live:
+        base += "#" + str(int((time.time() if now is None else now) // LIVE_THUMB_EVERY))
+    return "thumb:" + base
+
+
+def _thumb(auto: Optional["AutoPictures"], url: str, live: bool = False) -> str:
+    """A stream's "thumb" for the push: the automatic picture's name, or "" (no auto pictures, no
+    address, a Twitch game box art (portrait, not a stream picture), or not fetched yet)."""
+    if auto is None or not url or not url.startswith("https://") or "boxart" in url or "box_art" in url:
+        return ""
+    return auto.use(thumb_key(url, live), url)
+
+
 # ── /me schedule-picture: the weekly schedule picture from Discord (2026-12-03) ──
 # The same picture the website's "This week's schedule" upload sets (vtuberhq-site dashboard
 # picture_upload, kind "schedule"). The bot can't re-save pictures itself (no Pillow here), so it keeps
@@ -823,14 +960,37 @@ def pictures_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
     return out
 
 
+def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
+    """{picture name: website kind} for the automatic pictures the snapshot names (AUTO_KINDS): they
+    come from DATA_DIR/site_auto (``AutoPictures``), never from the website's copies."""
+    out: Dict[str, str] = {}
+    for t in snap.get("talents", []):
+        if PICTURE_NAME_RE.match(t.get("auto_picture") or ""):
+            out[t["auto_picture"]] = "picture"
+        for st in [t.get("live") or {}, *(t.get("streams") or []), *(t.get("past") or [])]:
+            for field in ("thumb", "recap"):
+                if PICTURE_NAME_RE.match(st.get(field) or ""):
+                    out[st[field]] = field
+    for g in snap.get("groups", []):
+        if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
+            out[g["board"]["picture"]] = "board"
+    return out
+
+
 # ── talking to the website ─────────────────────────────────────────────
 class SiteLink:
     """One per bot (flavrpromo/__main__.py, Discord half), only when ``on(settings)``. ``run`` loops
     forever; ``tick`` is one round (tests call it with a fake ``http``)."""
 
     def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
-                 copies: Optional[PictureCopies] = None, archive: Any = None):
+                 copies: Optional[PictureCopies] = None, archive: Any = None,
+                 auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None):
         self.settings, self.store, self.applier = settings, store, applier
+        # automatic pictures (Sen 2026-12-10): DATA_DIR/site_auto (``AutoPictures``); ``images`` = the
+        # calendar's render.ImageCache (fetches platform pictures, once each); ``boards`` = the home
+        # server's calendar_post.CalendarPoster (``site_board`` draws a week board with its spots).
+        # Any of them None = that part is left out (tests, no Chromium).
+        self.auto, self.images, self.boards = auto, images, boards
         self.http = http                    # aiohttp.ClientSession, made in ``run`` when None
         # the picture copies (DATA_DIR/site_pictures, made by flavrpromo/__main__.py); None = no copies
         self.copies = copies
@@ -899,8 +1059,12 @@ class SiteLink:
                 self.store.put("site_edits_through", through)
             await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused,
                                                             "forgotten": forgotten})
+        if self.auto is not None:
+            self.auto.wanted = {}
+            if self.boards is not None:
+                await self._boards()
         snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0,
-                              tz=getattr(self.settings, "timezone", ""))
+                              tz=getattr(self.settings, "timezone", ""), auto=self.auto)
         text = json.dumps(snap, sort_keys=True)
         pushed = 0
         missing: List[str] = []
@@ -911,6 +1075,9 @@ class SiteLink:
                 missing = [n for n in answer["missing_pictures"] if isinstance(n, str) and PICTURE_NAME_RE.match(n)]
         if self.copies is not None:
             await self._copy_pictures(snap, missing)
+        if self.auto is not None:
+            await self._send_auto(snap, missing)
+            await self._fetch_auto()
         if self.archive is not None:
             await self._archive_if_due()
         status = dict(self.store.get("site_status") or {})
@@ -941,6 +1108,7 @@ class SiteLink:
         website lost (``missing``, from its push answer). At most COPIES_PER_ROUND each way per round;
         a failure is logged and tried again next round, never stops the round."""
         in_use = pictures_in_use(snap)
+        auto = auto_in_use(snap)            # sent by ``_send_auto``, never downloaded from the website
         sent = 0
         for name in missing:
             if sent >= COPIES_PER_ROUND or name not in in_use or not self.copies.has(name):
@@ -956,7 +1124,7 @@ class SiteLink:
         for name in in_use:
             if got >= COPIES_PER_ROUND:
                 break
-            if self.copies.has(name) or name in missing:
+            if self.copies.has(name) or name in missing or name in auto:
                 continue
             try:
                 data = await self._call("GET", f"/api/sync/picture/{name}", want_bytes=True)
@@ -966,6 +1134,61 @@ class SiteLink:
             except Exception as err:
                 log.warning("Couldn't copy picture %s from the website: %s", name, err)
         self.copies.tidy(set(in_use))
+
+    # ── automatic pictures (``AutoPictures``, Sen 2026-12-10) ──
+    async def _send_auto(self, snap: Dict[str, Any], missing: List[str]) -> None:
+        """Send the automatic pictures the website said it lacks (``missing``, the push answer) from
+        DATA_DIR/site_auto, with their website kind; at most COPIES_PER_ROUND, the rest next round."""
+        auto = auto_in_use(snap)
+        sent = 0
+        for name in missing:
+            if sent >= COPIES_PER_ROUND:
+                break
+            if name not in auto or not self.auto.has(name):
+                continue
+            try:
+                await self._call("POST", f"/api/sync/picture/{name}?kind={auto[name]}",
+                                 raw=self.auto.path(name).read_bytes())
+                sent += 1
+            except Exception as err:            # a picture the website refuses: logged, tried next round
+                log.warning("Couldn't send automatic picture %s to the website: %s", name, err)
+        self.auto.tidy()
+
+    async def _fetch_auto(self) -> None:
+        """Fetch the platform pictures the last snapshot wanted (``AutoPictures.wanted``) through the
+        calendar's picture cache (render.ImageCache: each address once, a failed one again after an
+        hour), at most AUTO_PER_ROUND; the next push names them."""
+        if self.images is None:
+            return
+        for name, url in list(self.auto.wanted.items())[:AUTO_PER_ROUND]:
+            try:
+                path = await self.images.fetch(url)
+                if path is not None and path.is_file():
+                    self.auto.save(name, path.read_bytes())
+            except Exception as err:
+                log.info("Couldn't fetch picture %s: %s", url[:80], err)
+
+    async def _boards(self) -> None:
+        """Draw each home-server group's week board for the website when it changed (``boards.site_board``:
+        None = unchanged or no picture) and keep it in DATA_DIR/site_auto, its spots in kv
+        site_board.<website key> ({"key", "week", "sig", "spots"}; ``_board`` reads it)."""
+        gm = GroupMap(self.store)
+        home = self.store.server
+        for sk, (sid, key) in gm.by_site.items():
+            if sid != home:
+                continue                         # other servers' boards: their own posters (not yet)
+            old = self.store.get(f"site_board.{sk}") or {}
+            try:
+                made = await self.boards.site_board(key, old.get("sig") or "")
+            except Exception as err:
+                log.warning("Week board for the website (%s) failed: %s", key, err)
+                continue
+            if made is None:
+                continue
+            week, sig, png, spots = made
+            bkey = f"board:{sk}:{week}:{hashlib.md5(png).hexdigest()[:12]}"
+            self.auto.save(self.auto.name(bkey), png)
+            self.store.put(f"site_board.{sk}", {"key": bkey, "week": week, "sig": sig, "spots": spots})
 
     # ── the archive (flavrpromo/archive.py) ──
     def _tz(self):

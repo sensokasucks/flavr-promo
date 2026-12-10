@@ -228,10 +228,15 @@ async def main() -> int:
         if sitelink.SiteLink.on(s):
             # copies of the website's pictures live in DATA_DIR/site_pictures, the 6-hourly change archive
             # zips in DATA_DIR/site_archive (flavrpromo/archive.py); both packed by the nightly backup
+            # (site_auto is not: made again from the platforms and the calendar, backup.SKIP_DIRS)
             from .archive import SiteArchive
+            # automatic pictures (Sen 2026-12-10): avatars, stream thumbnails, wrap pictures and the week
+            # boards in DATA_DIR/site_auto, fetched with the calendar's picture cache, boards drawn by its poster
             site = sitelink.SiteLink(s, store, sitelink.EditApplier(store, s.owner_id, bot.may_manage),
                                      copies=sitelink.PictureCopies(Path(s.data_dir) / "site_pictures"),
-                                     archive=SiteArchive(Path(s.data_dir) / "site_archive"))
+                                     archive=SiteArchive(Path(s.data_dir) / "site_archive"),
+                                     auto=sitelink.AutoPictures(Path(s.data_dir) / "site_auto"),
+                                     images=images, boards=poster)
             tasks.append(asyncio.create_task(after_ready(site.run), name="website"))
         elif s.site_url or s.site_sync_key:
             log.warning("Website link off: SITE_URL and SITE_SYNC_KEY both need a value (docs/SITE_LINK.md).")

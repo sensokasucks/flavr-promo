@@ -40,7 +40,7 @@ import mimetypes
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import aiohttp
 
@@ -304,6 +304,13 @@ def _badge(t: Week | Tile, week: Week) -> str:
     return f'<span class="badge">{hm(t.length)}</span>'
 
 
+def _spot(t: Tile) -> str:
+    """The data-spot mark on a stream's box (big tile, row or slim row): Tile.key, so
+    Screenshotter.png_spots can tell the website where each stream sits on the picture (the board's
+    clickable streams there, Sen 2026-12-10). Invisible in the picture."""
+    return f' data-spot="{html.escape(t.key, quote=True)}"'
+
+
 def _tile(t: Tile, week: Week, img: Img) -> str:
     thumb = img(t.thumb) or img(t.avatar)
     art = " art" if t.kind == "scheduled" and t.thumb and "box_art" in t.thumb.lower() else ""
@@ -323,7 +330,7 @@ def _tile(t: Tile, week: Week, img: Img) -> str:
         line3 = f"<u>since {clock(t.at, week.tz, True)}</u>"
     sub = t.title or t.game
     co = f'<u class="with">{html.escape(with_text(t.collab))}</u>' if t.collab else ""
-    return (f'<div class="tile {t.kind}{" collab" if t.collab else ""}"><div class="thumb{art}"{style}>{noart}{_badge(t, week)}'
+    return (f'<div class="tile {t.kind}{" collab" if t.collab else ""}"{_spot(t)}><div class="thumb{art}"{style}>{noart}{_badge(t, week)}'
             f'<span class="plats">{_plats(t)}</span>{tags}</div>'
             f'<div class="who">{_avatar(t, img)}<div><b>{html.escape(t.name)}</b>'
             f'<i>{html.escape(sub)}</i>{co}{line3}</div></div></div>')
@@ -346,7 +353,7 @@ def _row(t: Tile, week: Week, img: Img) -> str:
     # a merch drop / sponsored stream: a lime / amber edge on the small picture and a word before the game
     extra = (" drop" if t.drop else "") + (" ad" if t.sponsor else "")
     what = ("DROP · " if t.drop else "") + (f"AD · " if t.sponsor else "")
-    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}{extra}"><span class="mini"{style}>{_plats(t)}</span><div>'
+    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}{extra}"{_spot(t)}><span class="mini"{style}>{_plats(t)}</span><div>'
             f'<b>{html.escape(t.name)}</b>{when}<i>{html.escape(what)}{_with(t)}{html.escape(t.game or t.title)}</i></div></div>')
 
 
@@ -362,7 +369,7 @@ def _slim(t: Tile, week: Week) -> str:
         when = f'<span class="t">{clock(t.at, week.tz)}</span>'
     # a collab: the gold edge, and "+ FlaVR" after the name (no room for more)
     co = f' <span class="with">+ {html.escape(t.collab[0])}</span>' if t.collab else ""
-    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}"><span class="dots">{dots}</span><div>'
+    return (f'<div class="row {t.kind}{" collab" if t.collab else ""}"{_spot(t)}><span class="dots">{dots}</span><div>'
             f'<b>{html.escape(t.name)}{co}</b>{when}</div></div>')
 
 
@@ -673,6 +680,30 @@ class Screenshotter:
                 return await page.screenshot(type="png", full_page=False)
             finally:
                 await page.close()
+
+    async def png_spots(self, doc: str, size: tuple = (WIDTH, HEIGHT)) -> Tuple[bytes, Dict[str, list]]:
+        """Like ``png``, plus where every element marked ``data-spot`` (``_spot``) sits:
+        {spot: [x, y, w, h]} as fractions of ``size`` (0..1). Used for the website's week board
+        (calendar_post.CalendarPoster.site_board); a spot drawn twice keeps its first box."""
+        async with self._lock:
+            if self._browser is None or not self._browser.is_connected():
+                await self._start()
+            page = await self._browser.new_page(viewport={"width": size[0], "height": size[1]})
+            try:
+                await page.set_content(doc, wait_until="load", timeout=30_000)
+                boxes = await page.evaluate(
+                    "() => [...document.querySelectorAll('[data-spot]')].map(e => {"
+                    " const r = e.getBoundingClientRect(); return [e.dataset.spot, r.x, r.y, r.width, r.height]; })")
+                png = await page.screenshot(type="png", full_page=False)
+            finally:
+                await page.close()
+        spots: Dict[str, list] = {}
+        for key, x, y, w, h in boxes:
+            x, y = max(0.0, x / size[0]), max(0.0, y / size[1])
+            w, h = min(w / size[0], 1 - x), min(h / size[1], 1 - y)
+            if w > 0 and h > 0 and key not in spots:
+                spots[key] = [round(x, 4), round(y, 4), round(w, 4), round(h, 4)]
+        return png, spots
 
     async def close(self) -> None:
         try:

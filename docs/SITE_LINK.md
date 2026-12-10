@@ -47,6 +47,19 @@ step).
 - For someone who asks you by email or in Discord, `/server forget-archive user:<their id>` does the same by hand.
 - Code: `SiteArchive.forget` in `flavrpromo/archive.py`.
 
+**Automatic pictures (Sen 2026-12-10):** the website also shows pictures nobody uploads, all sent by
+this bot and re-saved by the website (vtuberhq-site docs/SYNC.md "Automatic pictures"):
+- each talent's **channel avatar** (shown only while they uploaded no picture on the website),
+- **stream thumbnails** (YouTube waiting rooms, live and VOD pictures; Twitch game box art is left out),
+- the host's **"That's a wrap" / Stream Report** picture of each finished stream (saved when the go-live
+  card turns into "was live"; needs hosts on, like in Discord),
+- each home group's **week board**, drawn like the Discord post, with where every stream sits on it so
+  the website can make each one clickable. Drawn again when the week changes (and every 20 minutes
+  while someone is live).
+They live in `DATA_DIR/site_auto` (not in the nightly backup: made again by themselves, and the website
+keeps them), up to 12 platform pictures are fetched a round, and a file nothing asked for in 14 days
+is deleted. Nothing to set up: it is on whenever the website link is on.
+
 **Schedule picture from Discord (2026-12-03):** `/me schedule-picture picture:<file>` sets the same weekly
 schedule picture as the website's upload (this week, or next week from Friday on, or pick `week`).
 - The bot keeps the file in `DATA_DIR/site_pictures`.
