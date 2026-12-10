@@ -5,7 +5,8 @@ import json
 import time
 
 from flavrpromo import groups, merch
-from flavrpromo.sitelink import EditApplier, Refused, SiteLink, build_snapshot, pictures_in_use, signature, site_key
+from flavrpromo.sitelink import (AutoPictures, EditApplier, Refused, SiteLink, auto_in_use, build_snapshot,
+                                 pictures_in_use, signature, site_key)
 from flavrpromo.store import Store
 
 HOME, OTHER = 100000000000000001, 100000000000000002
@@ -229,6 +230,47 @@ def test_snapshot_carries_talent_page_facts():
     assert k["live"]["title"] == "Boss rush" and k["live"]["since"] == int(now - 600)
     assert k["streams"][0]["title"] == "Friday games"
     assert json.dumps(snap)                                  # plain JSON all the way down
+
+
+def test_snapshot_carries_played_games_peak_and_game_facts(tmp_path):
+    """Sen 2026-12-10 (talent page panache): a finished stream's games in order with minutes and its peak,
+    each game's IGDB page / genres / year / cover (an automatic picture) and its newest VODs."""
+    s, mochi, kuro = world()
+    now = 1796300000.0
+    done = s.start_session(mochi, now - 7200, title="Farm day", url="https://twitch.tv/mochitv")
+    s.segment_add(done, mochi, "Just Chatting", now - 7200)
+    s.segment_close(done, now - 7200 + 17 * 60)
+    s.segment_add(done, mochi, "Stardew Valley", now - 7200 + 17 * 60)
+    s.segment_close(done, now - 600)
+    s.update_session(done, ended_at=now - 600, vod_url="https://twitch.tv/videos/7", viewers=42)
+    s.put("game_info.stardew valley", {"name": "Stardew Valley", "link": "https://www.igdb.com/games/stardew-valley",
+                                        "genres": ["Simulator", "RPG", "Indie", "More"], "year": "2016",
+                                        "cover": "https://images.igdb.com/igdb/image/upload/t_cover_big/abc.jpg",
+                                        "v": 3, "at": now})
+    auto = AutoPictures(tmp_path)
+    snap = build_snapshot(s, tz="America/New_York", now=now, auto=auto)
+    m = next(t for t in snap["talents"] if t["name"] == "Mochi")
+    p = m["past"][0]
+    assert p["played"] == [{"game": "Just Chatting", "min": 17}, {"game": "Stardew Valley", "min": 93}]
+    assert p["peak"] == 42
+    g = next(g for g in m["games"] if g["name"] == "Stardew Valley")
+    assert g["link"].startswith("https://www.igdb.com/") and g["genres"] == ["Simulator", "RPG", "Indie"]
+    assert g["year"] == "2016" and g["vods"] == [{"at": int(now - 7200), "url": "https://twitch.tv/videos/7",
+                                                  "title": "Farm day"}]
+    assert g["cover"] == "" and list(auto.wanted.values()) == ["https://images.igdb.com/igdb/image/upload/t_cover_big/abc.jpg"]
+    auto.save(next(iter(auto.wanted)), b"jpg")                              # fetched like any platform picture
+    snap = build_snapshot(s, tz="America/New_York", now=now, auto=auto)
+    g = next(g for g in next(t for t in snap["talents"] if t["name"] == "Mochi")["games"] if g["name"] == "Stardew Valley")
+    assert g["cover"] and auto_in_use(snap)[g["cover"]] == "cover"
+    jc = next(g for g in m["games"] if g["name"] == "Just Chatting")
+    assert jc["link"] == "" and jc["cover"] == ""                           # nothing known: plain
+
+
+def test_igdb_cover_is_kept_with_the_game():
+    from flavrpromo import gameinfo
+    row = gameinfo.shape({"name": "Stardew Valley", "cover": {"image_id": "co1abc"}, "url": "https://www.igdb.com/games/x"})
+    assert row["cover"] == "https://images.igdb.com/igdb/image/upload/t_cover_big/co1abc.jpg" and row["v"] == 3
+    assert gameinfo.shape({"name": "X", "cover": {"image_id": "../../x"}})["cover"] == ""
 
 
 async def test_talent_page_fields_from_the_website():

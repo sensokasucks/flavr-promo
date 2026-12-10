@@ -140,6 +140,10 @@ AHEAD_DAYS = 8               # planned streams this far ahead
 BEHIND_DAYS = 8              # finished streams this far back
 GAMES_DAYS = 90              # games counted over this many days
 MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
+# the website's talent page (Sen 2026-12-10): games in one wrap card's "Played", VODs under one game,
+# genres per game. Limits = vtuberhq-site sitedata MAX_PLAYED / MAX_GAME_VODS / MAX_GENRES.
+MAX_PLAYED, MAX_GAME_VODS, MAX_GENRES = 6, 3, 3
+GAME_LOOKUPS_PER_ROUND = 2   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
@@ -268,6 +272,17 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                          "game": (r.get("game") or "")[:GAME_LEN], "since": int(r["started_at"]),
                          "platforms": _json_list(r.get("platforms")),
                          "thumb": _thumb(auto, r.get("thumb") or "", live=True)}
+    # each finished stream's games in the order played, minutes each, a game played twice in a row
+    # counted once ("Just Chatting 17 min → Overwatch 5 h 42 min" on the website's wrap cards)
+    played: Dict[int, List[Dict[str, Any]]] = {}
+    for g in raw.get("played", []):
+        rows = played.setdefault(int(g["session_id"]), [])
+        mins = max(0, int((float(g["ended_at"] or g["started_at"]) - float(g["started_at"])) // 60))
+        name = str(g["game"])[:GAME_LEN]
+        if rows and rows[-1]["game"].lower() == name.lower():
+            rows[-1]["min"] += mins
+        else:
+            rows.append({"game": name, "min": mins})
     for r in raw["past"]:
         started.setdefault(int(r["person_id"]), []).append(float(r["started_at"]))
         f = one(r["person_id"])
@@ -276,7 +291,9 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                               "title": (r.get("title") or "")[:TITLE_LEN], "game": (r.get("game") or "")[:GAME_LEN],
                               "url": r.get("vod_url") or r.get("url") or "",
                               "thumb": _thumb(auto, r.get("vod_thumb") or r.get("thumb") or ""),
-                              "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else ""})
+                              "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else "",
+                              "played": played.get(int(r["id"]), [])[:MAX_PLAYED] if r.get("id") else [],
+                              "peak": int(r.get("viewers") or 0)})
     # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
     planned = [dict(r) for r in raw["planned"]]
     today = datetime.fromtimestamp(now, tz).date()
@@ -316,10 +333,25 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                                  "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
                                  "platform": r.get("platform") or "", "collab": collab(pid, at),
                                  "thumb": _thumb(auto, r.get("thumb") or "")})
+    # the newest VODs of each game, per person (the website's "Games": VODs of each game)
+    vods: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
+    for v in raw.get("game_vods", []):
+        rows = vods.setdefault((int(v["person_id"]), str(v["game"]).lower()), [])
+        if len(rows) < MAX_GAME_VODS and not any(x["at"] == int(v["started_at"]) for x in rows):
+            rows.append({"at": int(v["started_at"]), "url": v["vod_url"], "title": (v.get("title") or "")[:TITLE_LEN]})
+    from . import gameinfo
     for r in raw["games"]:
         f = one(r["person_id"])
         if len(f["games"]) < MAX_GAMES:
-            f["games"].append({"name": str(r["game"])[:GAME_LEN], "streams": int(r["streams"])})
+            name = str(r["game"])[:GAME_LEN]
+            # what IGDB said about it (gameinfo, kept 30 days; SiteLink._game_lookups asks for missing ones):
+            # its page, genres, year and cover (an automatic picture, kind "cover")
+            info = gameinfo.cached(store, name)
+            cover = info.get("cover") or ""
+            f["games"].append({"name": name, "streams": int(r["streams"]), "link": info.get("link") or "",
+                               "genres": list(info.get("genres") or [])[:MAX_GENRES], "year": info.get("year") or "",
+                               "cover": auto.use("cover:" + cover, cover) if auto is not None and cover else "",
+                               "vods": vods.get((int(r["person_id"]), name.lower()), [])})
     for r in raw["signoffs"]:
         one(r["person_id"])["signoffs"].append({"line": r["line"], "emoji": r.get("emoji") or ""})
     return out
@@ -979,6 +1011,9 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
             for field in ("thumb", "recap"):
                 if PICTURE_NAME_RE.match(st.get(field) or ""):
                     out[st[field]] = field
+        for game in t.get("games") or []:               # IGDB covers (talent page "Games")
+            if PICTURE_NAME_RE.match(game.get("cover") or ""):
+                out[game["cover"]] = "cover"
     for g in snap.get("groups", []):
         if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
             out[g["board"]["picture"]] = "board"
@@ -992,8 +1027,12 @@ class SiteLink:
 
     def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
                  copies: Optional[PictureCopies] = None, archive: Any = None,
-                 auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None):
+                 auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None,
+                 game_info: Any = None):
         self.settings, self.store, self.applier = settings, store, applier
+        # gameinfo.GameInfo (IGDB): ``_game_lookups`` asks it about the website's games it knows nothing
+        # of yet (link, genres, cover); None = only what it already kept is sent
+        self.game_info = game_info
         # automatic pictures (Sen 2026-12-10): DATA_DIR/site_auto (``AutoPictures``); ``images`` = the
         # calendar's render.ImageCache (fetches platform pictures, once each); ``boards`` = the home
         # server's calendar_post.CalendarPoster (``site_board`` draws a week board with its spots).
@@ -1086,6 +1125,7 @@ class SiteLink:
         if self.auto is not None:
             await self._send_auto(snap, missing)
             await self._fetch_auto()
+        await self._game_lookups(snap)           # games the next push can name a page / cover for
         if self.archive is not None:
             await self._archive_if_due()
         status = dict(self.store.get("site_status") or {})
@@ -1161,6 +1201,31 @@ class SiteLink:
             except Exception as err:            # a picture the website refuses: logged, tried next round
                 log.warning("Couldn't send automatic picture %s to the website: %s", name, err)
         self.auto.tidy()
+
+    async def _game_lookups(self, snap: Dict[str, Any]) -> None:
+        """Ask IGDB (gameinfo.GameInfo.lookup: one look-up per game, kept 30 days, a miss asked again
+        after a week) about the website's games that have no page link yet, at most
+        GAME_LOOKUPS_PER_ROUND a round, so the next push carries their link, genres and cover."""
+        if self.game_info is None:
+            return
+        from .games import NON_GAMES
+        names = []
+        for t in snap.get("talents", []):
+            for g in t.get("games") or []:
+                if not g.get("link") and g["name"].lower() not in NON_GAMES and g["name"] not in names:
+                    names.append(g["name"])
+        asked = 0
+        for name in names:
+            row = self.store.get(f"game_info.{name.strip().lower()}") or {}
+            if row and not row.get("name") and time.time() - float(row.get("at") or 0) < 7 * 86400:
+                continue                         # IGDB didn't know it a short while ago
+            if asked >= GAME_LOOKUPS_PER_ROUND:
+                break
+            asked += 1
+            try:
+                await self.game_info.lookup(name)
+            except Exception as err:
+                log.info("Game look-up for the website (%s) failed: %s", name, err)
 
     async def _fetch_auto(self) -> None:
         """Fetch the platform pictures the last snapshot wanted (``AutoPictures.wanted``) through the

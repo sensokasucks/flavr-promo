@@ -1376,7 +1376,9 @@ class Store:
         list at once (sitelink.build_snapshot): {"open": [session rows with no end], "planned": scheduled
         rows starting in [now - 6 h, now + ahead), "manual": every hand-set weekly time, "past": streams
         that ended and started after now - behind, newest first, "games": [{person_id, game, streams}]
-        counted from games played since ``games_since``, "signoffs": every sign-off row}. Unix seconds."""
+        counted from games played since ``games_since``, "signoffs": every sign-off row, "played": the past
+        streams' game segments in order, "game_vods": finished streams with a VOD per game since
+        ``games_since``, newest first}. Unix seconds."""
         with self._lock:
             def q(sql: str, args: tuple = ()) -> List[Dict[str, Any]]:
                 return [dict(r) for r in self._db.execute(sql, args)]
@@ -1390,6 +1392,15 @@ class Store:
                            "WHERE started_at >= ? AND game != '' GROUP BY person_id, lower(game) "
                            "ORDER BY streams DESC", (games_since,)),
                 "signoffs": q("SELECT * FROM signoffs ORDER BY id"),
+                # what each finished stream of the "past" window played, in order (the website's wrap
+                # cards' "Played" line, Sen 2026-12-10)
+                "played": q("SELECT g.session_id, g.game, g.started_at, g.ended_at FROM segments g "
+                            "JOIN sessions s ON s.id=g.session_id WHERE s.ended_at IS NOT NULL AND s.started_at >= ? "
+                            "AND g.game != '' ORDER BY g.started_at", (now - behind,)),
+                # the newest finished streams with a VOD per game (the website's "Games": VODs of each game)
+                "game_vods": q("SELECT DISTINCT s.id, s.person_id, g.game, s.started_at, s.vod_url, s.title FROM segments g "
+                               "JOIN sessions s ON s.id=g.session_id WHERE s.ended_at IS NOT NULL AND s.vod_url != '' "
+                               "AND g.started_at >= ? AND g.game != '' ORDER BY s.started_at DESC", (games_since,)),
             }
 
     def rename_person(self, person_id: int, name: str) -> bool:

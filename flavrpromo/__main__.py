@@ -236,7 +236,8 @@ async def main() -> int:
                                      copies=sitelink.PictureCopies(Path(s.data_dir) / "site_pictures"),
                                      archive=SiteArchive(Path(s.data_dir) / "site_archive"),
                                      auto=sitelink.AutoPictures(Path(s.data_dir) / "site_auto"),
-                                     images=images, boards=poster)
+                                     images=images, boards=poster,
+                                     game_info=game_info)
             tasks.append(asyncio.create_task(after_ready(site.run), name="website"))
         elif s.site_url or s.site_sync_key:
             log.warning("Website link off: SITE_URL and SITE_SYNC_KEY both need a value (docs/SITE_LINK.md).")

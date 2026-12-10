@@ -168,3 +168,13 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 A **new** key (part 1 again, saved as the live one), `SITE_SYNC_KEY` on the live website stack and on
 the live bot stack, `SITE_URL=https://vtuberhq.com` on the live bot, and **no** `SITE_ACCESS_*` (the
 live website isn't behind Access).
+
+## Talent page extras (2026-12-10)
+
+For the website's livelier talent pages each finished stream also carries `played` (its games in order
+with minutes, from `segments`) and `peak` (the most viewers seen), and each most-streamed game carries
+what IGDB said about it (`gameinfo`: its page link, genres, year, cover) plus its newest VODs. The cover
+is an automatic picture (kind `cover`, fetched from IGDB's image server like any platform picture). A game
+nothing is known about yet is looked up on IGDB by the website link itself, at most
+`GAME_LOOKUPS_PER_ROUND` a round (each kept 30 days, a miss asked again after a week). Fields: vtuberhq-site
+docs/SYNC.md.

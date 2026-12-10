@@ -32,6 +32,7 @@ KoboldCpp's review lines, flavrpromo/kobold.py). Made by flavrpromo/__main__.py.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -47,11 +48,13 @@ MISS_DAYS = 7               # a game IGDB didn't know is asked again after this 
 RETRY_GUESS = 15 * 60.0     # a title whose IGDB guess failed (IGDB unreachable) is tried again after (s)
 SUMMARY_MAX = 200           # characters of the summary kept (a sentence or two)
 ABOUT_MAX = 600             # characters of the longer text kept for the hosts' game talk
-DETAIL = 2                  # version of a kept row; a found row with less is asked for again (2 = about, themes ...)
+DETAIL = 3                  # version of a kept row; a found row with less is asked for again (2 = about, themes ...;
+                            # 3 = the cover, for the website's talent page "Games", Sen 2026-12-10)
+COVER_URL = "https://images.igdb.com/igdb/image/upload/t_cover_big/{}.jpg"   # IGDB's documented image address
 SEARCH_MAX = 8              # games listed for one search of the owner's
 # what IGDB is asked for (its documented field names); ``shape`` reads them
 FIELDS = ("name,summary,storyline,genres.name,themes.name,game_modes.name,first_release_date,"
-          "involved_companies.company.name,involved_companies.developer,url,websites.url")
+          "involved_companies.company.name,involved_companies.developer,url,websites.url,cover.image_id")
 
 
 def _key(game: str) -> str:
@@ -88,7 +91,10 @@ def _names(rows: Any, most: int) -> List[str]:
 def shape(r: Dict[str, Any]) -> Dict[str, Any]:
     """An IGDB game as kept in kv: name, genres (list), summary (short), link (Steam, else IGDB), and for
     the hosts' game talk: about (the summary at more length, else the storyline), themes, modes, year
-    (first release, "" when unknown), maker (the developer). "v" = DETAIL."""
+    (first release, "" when unknown), maker (the developer); cover = the cover art's address on IGDB's
+    image server ("" = none; the website's talent page shows it, sitelink._facts). "v" = DETAIL."""
+    cover = r.get("cover") if isinstance(r.get("cover"), dict) else {}
+    image_id = str(cover.get("image_id") or "")
     sites = [str(w.get("url") or "") for w in r.get("websites") or [] if isinstance(w, dict)]
     steam = next((u for u in sites if "store.steampowered.com/app/" in u), "")
     try:
@@ -100,7 +106,8 @@ def shape(r: Dict[str, Any]) -> Dict[str, Any]:
     return {"name": str(r.get("name") or ""), "genres": _names(r.get("genres"), 3),
             "summary": _cut(r.get("summary"), SUMMARY_MAX), "steam": steam, "link": steam or str(r.get("url") or ""),
             "about": _cut(r.get("summary") or r.get("storyline"), ABOUT_MAX), "themes": _names(r.get("themes"), 4),
-            "modes": _names(r.get("game_modes"), 3), "year": year, "maker": maker, "v": DETAIL}
+            "modes": _names(r.get("game_modes"), 3), "year": year, "maker": maker,
+            "cover": COVER_URL.format(image_id) if re.fullmatch(r"[A-Za-z0-9]{1,40}", image_id) else "", "v": DETAIL}
 
 
 def talk(info: Dict[str, Any]) -> str:
