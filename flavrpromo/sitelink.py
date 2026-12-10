@@ -70,6 +70,7 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                hex) for that talent, kept in kv EMAIL_LINKS_KEY, never as discord_user.
   by = an email person         only talent_update / promo_add / promo_update / promo_remove / talent_picture
                                (EMAIL_OPS) of the ONE talent linked to them; nothing else.
+  games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
                                ``by`` is the manager even when the person accepted an invite link.
@@ -160,7 +161,9 @@ MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
 # genres per game. Limits = vtuberhq-site sitedata MAX_PLAYED / MAX_GAME_VODS / MAX_GENRES.
 MAX_PLAYED, MAX_GAME_VODS, MAX_GENRES = 6, 3, 3
 PARTNER_DAYS, MAX_PARTNERS = 90, 6   # "Streams with": collabs this far back, at most this many people
-GAME_LOOKUPS_PER_ROUND = 2   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
+GAME_LOOKUPS_PER_ROUND = 3   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
+GAME_RECHECK_PER_ROUND = 8   # ... while the site admin's "Look for game covers again" runs (kv RECHECK_KEY)
+RECHECK_KEY = "site_games_recheck"   # kv {"at": when asked, "asked": [game names done]}; shared ("site_")
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
@@ -565,6 +568,9 @@ class EditApplier:
         if not isinstance(data, dict) or not isinstance(by, str) or not SNOWFLAKE_RE.match(by):
             raise Refused("not understood")
         uid = int(by)
+        if op == "games_recheck":
+            await self._games_recheck(uid)
+            return
         if op == "group_update":
             await self._group(data, uid)
         elif op == "talent_add":
@@ -755,6 +761,13 @@ class EditApplier:
                 raise Refused("not understood")
             fields["schedule_until"] = until if name else 0
         self.store.set_pictures(person["id"], **fields)
+
+    async def _games_recheck(self, uid: int) -> None:
+        """The site admin's "Look for game covers again" (vtuberhq-site dashboard.games_recheck, Sen
+        2026-12-10): owner only; starts (or starts over) SiteLink._game_lookups' recheck (kv RECHECK_KEY)."""
+        if uid != self.owner_id:
+            raise Refused("only the owner can ask for this")
+        self.store.put(RECHECK_KEY, {"at": time.time(), "asked": []})
 
     def email_person(self, talent_id: int) -> str:
         """The website email sign-in linked to this talent ("" = none; kv EMAIL_LINKS_KEY, set only by
@@ -1326,29 +1339,54 @@ class SiteLink:
         self.auto.tidy()
 
     async def _game_lookups(self, snap: Dict[str, Any]) -> None:
-        """Ask IGDB (gameinfo.GameInfo.lookup: one look-up per game, kept 30 days, a miss asked again
-        after a week) about the website's games that have no page link yet, at most
-        GAME_LOOKUPS_PER_ROUND a round, so the next push carries their link, genres and cover."""
+        """Ask IGDB (gameinfo.GameInfo.lookup: kept 30 days, a miss asked again after a week) about the
+        website's games whose kept row can't give a cover yet: never looked up, or looked up before
+        covers were kept (row "v" < gameinfo.DETAIL; Sen 2026-12-10 saw old games keep their letter
+        because only games without a page link were asked before). At most GAME_LOOKUPS_PER_ROUND a round.
+
+        While the site admin's "Look for game covers again" runs (kv RECHECK_KEY, set by EditApplier
+        ``_games_recheck``): every game without a cover is asked again, also fresh rows and recent misses,
+        GAME_RECHECK_PER_ROUND a round, each once (its "asked" list); done when none is left."""
         if self.game_info is None:
             return
         from .games import NON_GAMES
+        from .gameinfo import DETAIL
+        recheck = self.store.get(RECHECK_KEY) or None
+        done = set((recheck or {}).get("asked") or [])
         names = []
         for t in snap.get("talents", []):
             for g in t.get("games") or []:
-                if not g.get("link") and g["name"].lower() not in NON_GAMES and g["name"] not in names:
+                if g["name"].lower() not in NON_GAMES and g["name"] not in names:
                     names.append(g["name"])
         asked = 0
+        limit = GAME_RECHECK_PER_ROUND if recheck else GAME_LOOKUPS_PER_ROUND
         for name in names:
             row = self.store.get(f"game_info.{name.strip().lower()}") or {}
-            if row and not row.get("name") and time.time() - float(row.get("at") or 0) < 7 * 86400:
-                continue                         # IGDB didn't know it a short while ago
-            if asked >= GAME_LOOKUPS_PER_ROUND:
+            if recheck and name not in done and not row.get("cover"):
+                force = True                     # the admin's ask: once per game, whatever the row says
+            elif not row:
+                force = False                    # never asked
+            elif row.get("name") and int(row.get("v") or 0) < DETAIL:
+                force = False                    # kept before covers (lookup asks again by itself)
+            else:
+                continue                         # known (with or without a cover), or a recent miss
+            if asked >= limit:
                 break
             asked += 1
+            if force:
+                done.add(name)
             try:
-                await self.game_info.lookup(name)
+                await self.game_info.lookup(name, force=force)
             except Exception as err:
                 log.info("Game look-up for the website (%s) failed: %s", name, err)
+        if recheck:
+            left = [n for n in names if n not in done
+                    and not (self.store.get(f"game_info.{n.strip().lower()}") or {}).get("cover")]
+            if left:
+                self.store.put(RECHECK_KEY, {"at": recheck.get("at", time.time()), "asked": sorted(done)})
+            else:
+                self.store.delete(RECHECK_KEY)
+                log.info("Game covers looked for again: done (%s asked)", len(done))
 
     async def _fetch_auto(self) -> None:
         """Fetch the platform pictures the last snapshot wanted (``AutoPictures.wanted``) through the
