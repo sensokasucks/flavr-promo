@@ -27,6 +27,12 @@ From then on that person's own page changes (name, tagline, bio, links, sign-off
 promos) are accepted, for that one talent only; they can't hide changes, link accounts, or set community
 streams (those come from Discord posts). Unlinking on the website stops their changes at once.
 
+**Adding talents from the website (2026-12-10):** the website admin's **All talents** page has **Add a
+talent** (name, group, one channel). It arrives as `talent_add` and is done like `/friend add` in that
+group's server: only you or someone with Manage Server there; a channel already on the list means that
+person is followed instead; a name another server follows without that channel is refused unless it was you.
+The talent shows on the website after the next push, ready for an invite link.
+
 **Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
 message menu) go to the website's **Community** group page only for people who said yes:
 `/community website show:True` in Discord, or a talent ticking "Show my community calendar streams" on

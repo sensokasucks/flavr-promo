@@ -63,6 +63,9 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_picture               like talent_update (the talent, a manager, the owner)
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
+  talent_add                   the owner, or Manage Server in the group's server (the website admin's
+                               Talents page, 2026-12-10): follow a new talent there, like /friend add
+                               (``_talent_add``)
   talent_email_link            like talent_link (owner or a manager): the website's email sign-in ("m" + 16
                                hex) for that talent, kept in kv EMAIL_LINKS_KEY, never as discord_user.
   by = an email person         only talent_update / promo_add / promo_update / promo_remove / talent_picture
@@ -145,6 +148,7 @@ EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "tale
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
+TALENT_HANDLE_MAX = 100      # a talent_add's channel as typed (the website's dashboard.HANDLE_MAX)
 TITLE_MAX = 40               # a group's name (flavrpromo/groups.py keeps 40)
 PROMO_URL_MAX = 300          # the website's limit for a promo link / picture link
 # talent page facts (``_facts``); the website keeps at most MAX_STREAMS 30 / MAX_PAST 14 / MAX_GAMES 10
@@ -569,6 +573,8 @@ class EditApplier:
             return
         if op == "group_update":
             await self._group(data, uid)
+        elif op == "talent_add":
+            await self._talent_add(data, uid)
         elif op == "community_public":
             await self._community_public(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
@@ -632,6 +638,42 @@ class EditApplier:
         extras = self._group_extras(data)
         with self.store.as_server(sid):
             groups.update(key, display=title, col=colour, blurb=blurb, **extras)
+
+    async def _talent_add(self, data: Dict[str, Any], uid: int) -> None:
+        """The website admin's "Add a talent" (vtuberhq-site dashboard.talents_add, docs/SYNC.md talent_add):
+        follow ``name`` with one channel (``platform``, ``handle``) in a website group, the same rules as
+        /friend add in that group's server (flavrpromo/bot.py friend_add): a channel already on the master
+        list means that person is followed there under their own name; a name another server follows
+        without that channel is refused unless the owner asked (a different streamer with the same name,
+        or a new channel only the owner should add). The watcher checks the new channel on its next round;
+        the talent reaches the website with the next push."""
+        from .store import PLATFORMS        # here: the platform list lives with the accounts table
+        found = GroupMap(self.store).by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
+        if found is None:
+            raise Refused("that group no longer exists")
+        sid, key = found
+        if uid != self.owner_id and not await self.may_manage(sid, uid):
+            raise Refused("not allowed (Manage Server is needed in that server)")
+        name = _text(data.get("name"), NAME_MAX)
+        handle = _text(data.get("handle"), TALENT_HANDLE_MAX)
+        platform = data.get("platform")
+        if not name or not handle or platform not in PLATFORMS:
+            raise Refused("not understood")
+        has = self.store.account_owner(platform, handle)
+        known = self.store.person_anywhere(name)
+        with self.store.as_server(sid):
+            if has is not None and (known is None or known["id"] != has):
+                other = next((p for p in self.store.everyone() if p["id"] == has), None)
+                if other is None or self.store.person_by_id(has) is not None:
+                    raise Refused(f"{platform} {handle} is already on the list" + (f" as {other['name']}" if other else ""))
+                self.store.follow(has, key, added_by=f"website:{uid}")
+                return
+            if known is not None and self.store.person_by_id(known["id"]) is None and has is None \
+                    and uid != self.owner_id:
+                raise Refused(f"another server already follows someone called {known['name']} without that channel")
+            pid = self.store.add_person(name, key, False, f"website:{uid}")
+            if has != pid and not self.store.add_account(pid, platform, handle):
+                raise Refused(f"{platform} {handle} is already on the list")
 
     @staticmethod
     def _group_extras(data: Dict[str, Any]) -> Dict[str, Any]:
