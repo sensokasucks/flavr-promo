@@ -658,6 +658,21 @@ async def test_talent_add_from_the_website_admin_page():
     assert "another server" in await refused(edit(MANAGER, group="main-0002", name="Lumi", platform="kick", handle="lumi"))
     for bad in (dict(new, group="nope"), dict(new, platform="myspace"), dict(new, handle=""), dict(new, name=5)):
         await refused(edit(OWNER, **bad))
+    # "Independent (no group)" (vtuberhq-site, Sen 2026-12-10): the home server's Friends list, owner or a
+    # manager of the home server only
+    solo = dict(group="independent", name="Sola", platform="twitch", handle="solastreams")
+    assert "not allowed" in await refused(edit(MANAGER, **solo))
+    await a.apply(edit(OWNER, **solo))
+    assert s.person("Sola")["grp"] == "friends"
+
+
+def test_snapshot_says_which_groups_are_lists():
+    """Each group's "kind" (the website's Independent section): the built-in Friends / Community are lists."""
+    s, mochi, kuro = world()
+    kinds = {g["key"]: g["kind"] for g in build_snapshot(s)["groups"]}
+    assert kinds["flavr"] == "group" and kinds["friends"] == "friends"
+    assert kinds["community"] == "community" and kinds["main-0002"] == "group"
+    assert kinds["friends-0002"] == "friends"
 
 
 class FakeGames:

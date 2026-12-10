@@ -33,6 +33,13 @@ group's server: only you or someone with Manage Server there; a channel already 
 person is followed instead; a name another server follows without that channel is refused unless it was you.
 The talent shows on the website after the next push, ready for an invite link.
 
+**Independent (2026-12-10):** the website gives solo VTubers a group page of their own, **Independent**.
+Each group in the push says its `kind`: `friends` / `community` for the built-in lists, `group` for
+everything else (`sitelink.group_kind`). Anyone the bot follows only in lists shows under Independent on
+the website (and still on the Friends page); following them in a real group moves them out. Nothing to set
+here. The website's Add a talent can pick **Independent (no group)** (`talent_add` with group
+`independent`): they are followed in the home server's Friends, only by you or Manage Server at home.
+
 **Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
 message menu) go to the website's **Community** group page only for people who said yes:
 `/community website show:True` in Discord, or a talent ticking "Show my community calendar streams" on

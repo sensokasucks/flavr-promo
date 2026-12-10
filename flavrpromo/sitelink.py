@@ -63,7 +63,8 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_picture               like talent_update (the talent, a manager, the owner)
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
-  talent_add                   the owner, or Manage Server in the group's server (the website admin's
+  talent_add                   (group "independent" = the home server's Friends, INDEPENDENT_KEY)
+                               the owner, or Manage Server in the group's server (the website admin's
                                Talents page, 2026-12-10): follow a new talent there, like /friend add
                                (``_talent_add``)
   talent_email_link            like talent_link (owner or a manager): the website's email sign-in ("m" + 16
@@ -460,6 +461,21 @@ def _board(store: Store, auto: Optional[AutoPictures], site_key_: str) -> Option
     return {"picture": auto.name(b["key"]), "week": b.get("week") or "", "spots": list(b.get("spots") or [])}
 
 
+# The website's Independent section (vtuberhq-site sitedata.INDEPENDENT_KEY, Sen 2026-12-10): solo VTubers,
+# i.e. people this bot follows only in the built-in lists Friends / Community, get a group page of their own
+# there. The push says which groups are lists with each group's "kind" (``group_kind``); the website works
+# out who is Independent itself. Its "Add a talent" may name INDEPENDENT_KEY as the group: they are then
+# followed in the home server's Friends (``EditApplier._talent_add``). Keep both names in step with the website.
+INDEPENDENT_KEY = "independent"
+INDEPENDENT_GROUP = "friends"       # where an Independent talent added on the website is followed (home server)
+
+
+def group_kind(key: str) -> str:
+    """A group's "kind" for the push: "friends" / "community" for the built-in lists (groups.DEFAULTS and
+    OTHER_DEFAULTS; "main", "flavr" and every /group add group are VTuber groups: "group")."""
+    return key if key in ("friends", "community") else "group"
+
+
 def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None,
                    auto: Optional[AutoPictures] = None) -> Dict[str, Any]:
     """Everything the website shows, in its push format (top of this file). ``test_server``: the
@@ -479,6 +495,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                    # hidden from the website (groups.EXTRAS, /group website): still sent, so the
                    # website's dashboard can show it again; its public pages leave it out
                    "site_hidden": bool(g.get("site_hidden")),
+                   # a VTuber group or one of the built-in lists of people (``group_kind``): the website
+                   # puts people who are only in lists in its "Independent" section
+                   "kind": group_kind(gm.by_site[sk][1]),
                    "board": _board(store, auto, sk)}
                   for sk, g in gm.info.items() if gm.by_site[sk][0]]
     merch_by: Dict[int, List[Dict[str, Any]]] = {}
@@ -648,7 +667,12 @@ class EditApplier:
         or a new channel only the owner should add). The watcher checks the new channel on its next round;
         the talent reaches the website with the next push."""
         from .store import PLATFORMS        # here: the platform list lives with the accounts table
-        found = GroupMap(self.store).by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
+        gm = GroupMap(self.store)
+        found = gm.by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
+        if found is None and data.get("group") == INDEPENDENT_KEY and self.store.server:
+            # "Independent (no group)" on the website (no group of ours has that website key): followed
+            # in the home server's Friends list, which the website shows under Independent
+            found = (int(self.store.server), INDEPENDENT_GROUP)
         if found is None:
             raise Refused("that group no longer exists")
         sid, key = found
