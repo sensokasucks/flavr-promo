@@ -6,7 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from flavrpromo import calendar, render, series
-from flavrpromo.sitelink import AutoPictures, EditApplier, Refused, build_snapshot
+from flavrpromo.sitelink import AutoPictures, EditApplier, Refused, auto_in_use, build_snapshot
 from test_sitelink import MANAGER, OWNER, STRANGER, TALENT, manages_other_only, world
 
 NOW = 1796300000.0
@@ -54,6 +54,11 @@ def test_long_playthrough_sends_its_newest_episodes_with_their_numbers(tmp_path)
     assert sv["episodes"][0]["n"] == 6 and sv["episodes"][-1]["n"] == series.MAX_EPISODES + 5
     # pictures only for the newest few, so the picture fetching stays small
     assert len(auto.wanted) == 12
+    for key in list(auto.wanted):
+        auto.save(key, b"jpg")
+    snap = build_snapshot(s, tz="UTC", now=NOW, auto=auto)
+    thumbs = [e["thumb"] for e in talent(snap)["series"][0]["episodes"] if e["thumb"]]
+    assert len(thumbs) == 12 and all(auto_in_use(snap)[n] == "thumb" for n in thumbs)   # sent to the website
 
 
 def test_uploads_row_and_premieres():

@@ -1318,6 +1318,10 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
         for game in t.get("games") or []:               # IGDB covers (talent page "Games")
             if PICTURE_NAME_RE.match(game.get("cover") or ""):
                 out[game["cover"]] = "cover"
+        # the website's Uploads row and series episodes (``_videos``): thumbnails like a stream's
+        for video in [*(t.get("uploads") or []), *(e for x in (t.get("series") or []) for e in x.get("episodes") or [])]:
+            if PICTURE_NAME_RE.match(video.get("thumb") or ""):
+                out[video["thumb"]] = "thumb"
     for g in snap.get("groups", []):
         if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
             out[g["board"]["picture"]] = "board"
