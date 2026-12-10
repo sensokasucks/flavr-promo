@@ -14,6 +14,12 @@ the old values back; a manager linking a talent to a Discord account, by id or w
 back here, are checked again, and are saved into the bot's own database. Linking from the website is
 the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
 
+**Game covers (2026-12-10):** the bot asks IGDB about the website's games a few a round: games never
+asked, and games asked before covers were kept. The website's **Look for game covers again** button
+(dashboard overview, site admin only) arrives as `games_recheck` (only you): every game without a cover is
+asked again once, 8 a round, until none is left (kv `site_games_recheck`). Non-games like Just Chatting
+keep their letter.
+
 **Talents without Discord (2026-12-10, website feature `emailtalents`):** a manager can also link a talent
 to a website **email sign-in** (`talent_email_link`, an id like `m0123456789abcdef`, never an email
 address). The bot keeps it in kv `site_email_people` (talent id -> that id), apart from the Discord link.

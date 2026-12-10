@@ -625,3 +625,44 @@ def test_board_boxes_carry_their_stream_key():
     from flavrpromo.calendar import Tile
     t = Tile(kind="scheduled", name="Mochi", at=1796300000.0, person_id=7)
     assert f'data-spot="{t.key}"' in render._spot(t)
+
+
+class FakeGames:
+    """gameinfo.GameInfo stand-in: remembers each look-up and keeps a row with a cover."""
+    def __init__(self, store):
+        self.store, self.asked = store, []
+
+    async def lookup(self, game, force=False):
+        self.asked.append((game, force))
+        row = {"name": game, "v": 3, "cover": f"https://images.igdb.com/igdb/image/upload/t_cover_big/{game[:3]}.jpg", "at": 1}
+        self.store.put(f"game_info.{game.lower()}", row)
+        return row
+
+
+async def test_old_game_rows_get_covers_and_the_admin_can_ask_again():
+    """Sen 2026-12-10: games looked up before covers were kept (row v < 3, but with a page link) kept their
+    letter; they are asked again by themselves now, and the site admin's games_recheck asks every game
+    without a cover again, also fresh rows IGDB had no cover for."""
+    from flavrpromo import sitelink
+    from test_archive import settings
+    s, mochi, kuro = world()
+    fake = FakeGames(s)
+    link = SiteLink(settings(), s, EditApplier(s, OWNER, manages_other_only), game_info=fake)
+    s.put("game_info.rimworld", {"name": "RimWorld", "v": 2, "link": "https://www.igdb.com/games/rimworld", "at": 1})
+    s.put("game_info.gauntlet", {"name": "Gauntlet", "v": 3, "link": "https://www.igdb.com/games/gauntlet", "at": 9e12})
+    snap = {"talents": [{"games": [{"name": n} for n in ("Just Chatting", "RimWorld", "Gauntlet", "R.E.P.O.")]}]}
+    await link._game_lookups(snap)
+    assert fake.asked == [("RimWorld", False), ("R.E.P.O.", False)]          # old row + never asked; not Gauntlet
+    fake.asked.clear()
+    await link._game_lookups(snap)
+    assert fake.asked == []                                                     # all known now
+    # only the owner may ask; then every game without a cover once, forced
+    try:
+        await link.applier.apply({"op": "games_recheck", "by": str(MANAGER), "data": {}})
+        assert False
+    except Refused:
+        pass
+    await link.applier.apply({"op": "games_recheck", "by": str(OWNER), "data": {}})
+    s.put("game_info.gauntlet", {"name": "Gauntlet", "v": 3, "at": 9e12})      # IGDB had no cover for it
+    await link._game_lookups(snap)
+    assert fake.asked == [("Gauntlet", True)] and s.get(sitelink.RECHECK_KEY) is None    # done
