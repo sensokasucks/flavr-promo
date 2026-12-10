@@ -176,5 +176,7 @@ with minutes, from `segments`) and `peak` (the most viewers seen), and each most
 what IGDB said about it (`gameinfo`: its page link, genres, year, cover) plus its newest VODs. The cover
 is an automatic picture (kind `cover`, fetched from IGDB's image server like any platform picture). A game
 nothing is known about yet is looked up on IGDB by the website link itself, at most
-`GAME_LOOKUPS_PER_ROUND` a round (each kept 30 days, a miss asked again after a week). Fields: vtuberhq-site
-docs/SYNC.md.
+`GAME_LOOKUPS_PER_ROUND` a round (each kept 30 days, a miss asked again after a week). Each talent also
+carries `stats` (the last 30 days: streams, minutes, longest stream in minutes, the game played longest;
+`null` when they didn't stream) and `partners` (people they had confirmed collabs with in the last 90 days,
+`[{"id", "times"}]`, most often first). Fields: vtuberhq-site docs/SYNC.md.

@@ -264,6 +264,23 @@ def test_snapshot_carries_played_games_peak_and_game_facts(tmp_path):
     assert g["cover"] and auto_in_use(snap)[g["cover"]] == "cover"
     jc = next(g for g in m["games"] if g["name"] == "Just Chatting")
     assert jc["link"] == "" and jc["cover"] == ""                           # nothing known: plain
+    # the stats strip: last 30 days (one 1 h 50 min stream; Just Chatting never counts as the top game)
+    assert m["stats"] == {"streams": 1, "minutes": 110, "longest": 110, "top_game": "Stardew Valley"}
+    k = next(t for t in snap["talents"] if t["name"] == "Kuro")
+    assert k["stats"] is None and k["partners"] == []
+
+
+def test_snapshot_names_collab_partners():
+    s, mochi, kuro = world()
+    now = 1796300000.0
+    for n in range(2):
+        s.collab_add(mochi, now - (n + 1) * 86400, [{"kind": "person", "key": str(kuro), "name": "Kuro"}],
+                     state="confirmed")
+    s.collab_add(mochi, now - 3 * 86400, [{"kind": "person", "key": str(kuro), "name": "Kuro"}], state="suggested")
+    snap = build_snapshot(s, tz="America/New_York", now=now)
+    t = {t["name"]: t for t in snap["talents"]}
+    assert t["Mochi"]["partners"] == [{"id": str(kuro), "times": 2}]       # only confirmed ones count
+    assert t["Kuro"]["partners"] == [{"id": str(mochi), "times": 2}]       # both ways
 
 
 def test_igdb_cover_is_kept_with_the_game():

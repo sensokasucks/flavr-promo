@@ -66,7 +66,7 @@ Rules
   "Automatic pictures".
   Talent page extras (Sen 2026-12-10): past streams carry "played" (segments in order) and "peak"; games carry
   IGDB's link / genres / year / cover (gameinfo.cached; cover = an automatic picture, kind "cover") and their
-  newest VODs; `SiteLink._game_lookups` asks IGDB about at most GAME_LOOKUPS_PER_ROUND unknown games a round.
+  newest VODs; talents carry 30-day "stats" and collab "partners" (confirmed collabs, 90 days); `SiteLink._game_lookups` asks IGDB about at most GAME_LOOKUPS_PER_ROUND unknown games a round.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the

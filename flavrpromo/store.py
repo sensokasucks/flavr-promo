@@ -1378,7 +1378,8 @@ class Store:
         that ended and started after now - behind, newest first, "games": [{person_id, game, streams}]
         counted from games played since ``games_since``, "signoffs": every sign-off row, "played": the past
         streams' game segments in order, "game_vods": finished streams with a VOD per game since
-        ``games_since``, newest first}. Unix seconds."""
+        ``games_since``, newest first, "month" / "month_games": the last 30 days' finished streams and
+        seconds per game}. Unix seconds."""
         with self._lock:
             def q(sql: str, args: tuple = ()) -> List[Dict[str, Any]]:
                 return [dict(r) for r in self._db.execute(sql, args)]
@@ -1398,6 +1399,13 @@ class Store:
                             "JOIN sessions s ON s.id=g.session_id WHERE s.ended_at IS NOT NULL AND s.started_at >= ? "
                             "AND g.game != '' ORDER BY g.started_at", (now - behind,)),
                 # the newest finished streams with a VOD per game (the website's "Games": VODs of each game)
+                # the website's stats strip (Sen 2026-12-10): every finished stream of the last 30 days,
+                # and minutes per game over the same days (top game)
+                "month": q("SELECT person_id, started_at, ended_at FROM sessions WHERE ended_at IS NOT NULL "
+                           "AND started_at >= ?", (now - 30 * 86400,)),
+                "month_games": q("SELECT person_id, game, SUM(COALESCE(ended_at, ?) - started_at) AS secs FROM segments "
+                                 "WHERE started_at >= ? AND game != '' GROUP BY person_id, lower(game)",
+                                 (now, now - 30 * 86400)),
                 "game_vods": q("SELECT DISTINCT s.id, s.person_id, g.game, s.started_at, s.vod_url, s.title FROM segments g "
                                "JOIN sessions s ON s.id=g.session_id WHERE s.ended_at IS NOT NULL AND s.vod_url != '' "
                                "AND g.started_at >= ? AND g.game != '' ORDER BY s.started_at DESC", (games_since,)),

@@ -143,6 +143,7 @@ MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
 # the website's talent page (Sen 2026-12-10): games in one wrap card's "Played", VODs under one game,
 # genres per game. Limits = vtuberhq-site sitedata MAX_PLAYED / MAX_GAME_VODS / MAX_GENRES.
 MAX_PLAYED, MAX_GAME_VODS, MAX_GENRES = 6, 3, 3
+PARTNER_DAYS, MAX_PARTNERS = 90, 6   # "Streams with": collabs this far back, at most this many people
 GAME_LOOKUPS_PER_ROUND = 2   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
@@ -354,6 +355,39 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                                "vods": vods.get((int(r["person_id"]), name.lower()), [])})
     for r in raw["signoffs"]:
         one(r["person_id"])["signoffs"].append({"line": r["line"], "emoji": r.get("emoji") or ""})
+    # the website's stats strip (Sen 2026-12-10): the last 30 days' streams, hours, longest stream (minutes)
+    # and the game played longest; only for someone who streamed in those days
+    for r in raw.get("month", []):
+        st = one(r["person_id"]).setdefault("stats", {"streams": 0, "minutes": 0, "longest": 0, "top_game": ""})
+        mins = max(0, int((float(r["ended_at"]) - float(r["started_at"])) // 60))
+        st["streams"] += 1
+        st["minutes"] += mins
+        st["longest"] = max(st["longest"], mins)
+    from .games import NON_GAMES
+    top: Dict[int, Tuple[float, str]] = {}
+    for g in raw.get("month_games", []):
+        pid = int(g["person_id"])
+        if str(g["game"]).lower() not in NON_GAMES and float(g["secs"] or 0) > top.get(pid, (0.0, ""))[0]:
+            top[pid] = (float(g["secs"]), str(g["game"])[:GAME_LEN])
+    for pid, (_, game) in top.items():
+        if "stats" in out.get(pid, {}):
+            out[pid]["stats"]["top_game"] = game
+    # "Streams with" (Sen 2026-12-10): the people each one had confirmed collabs with in the last 90 days,
+    # most often first (collabs rows: the stream's owner + its partners of kind "person")
+    try:
+        recent = store.collabs_between(now - PARTNER_DAYS * 86400, now + AHEAD_DAYS * 86400, "confirmed")
+    except Exception:            # an older database without collabs
+        recent = []
+    together: Dict[int, Dict[int, int]] = {}
+    for c in recent:
+        people_in = {int(c["person_id"])} | {int(p["key"]) for p in c.get("partners") or []
+                                              if p.get("kind") == "person" and str(p.get("key", "")).isdigit()}
+        for a in people_in:
+            for b in people_in - {a}:
+                together.setdefault(a, {})[b] = together.setdefault(a, {}).get(b, 0) + 1
+    for pid, counts in together.items():
+        best = sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_PARTNERS]
+        one(pid)["partners"] = [{"id": str(b), "times": n} for b, n in best]
     return out
 
 
@@ -441,7 +475,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
             if sk and not f["hidden"] and sk not in keys:
                 keys.append(sk)
         promos = [_promo(r) for r in merch_by.get(int(p["id"]), [])]
-        f = facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [], "games": [], "signoffs": []}
+        f = {"stats": None, "partners": [], **(facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [],
+                                                                         "games": [], "signoffs": []})}
         channels = [{"platform": a["platform"], "handle": a.get("display") or a["handle"], "url": channel_url(a)}
                     for a in p.get("accounts") or [] if channel_url(a)]
         talents.append({"id": str(p["id"]), "name": p["name"], "discord_id": p.get("discord_user") or "",
