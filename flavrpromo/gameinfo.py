@@ -146,15 +146,17 @@ class GameInfo:
         """Can IGDB be asked at all (the Twitch keys are set)? The game picker hides its search without."""
         return bool(getattr(self.twitch, "ready", False))
 
-    async def lookup(self, game: str) -> Dict[str, Any]:
-        """``game``'s details, from kv when fresh, else IGDB ({} when unknown or IGDB can't be asked)."""
+    async def lookup(self, game: str, force: bool = False) -> Dict[str, Any]:
+        """``game``'s details, from kv when fresh, else IGDB ({} when unknown or IGDB can't be asked).
+        ``force``: ask IGDB even when the kept row is fresh (the website's "Look for game covers again",
+        sitelink.SiteLink._game_lookups); a failed ask still keeps the old row."""
         game = (game or "").strip()
         if not game or game.lower() in NON_GAMES or not getattr(self.twitch, "ready", False):
             return {}
         row = self.store.get(_key(game)) or {}
         age = time.time() - float(row.get("at") or 0)
         old = bool(row.get("name")) and int(row.get("v") or 0) < DETAIL      # kept before the game-talk details
-        if row and not old and age < (KEEP_DAYS if row.get("name") else MISS_DAYS) * 86400:
+        if row and not old and not force and age < (KEEP_DAYS if row.get("name") else MISS_DAYS) * 86400:
             return row if row.get("name") else {}
         try:
             token = await self.twitch._app_token()
