@@ -625,3 +625,36 @@ def test_board_boxes_carry_their_stream_key():
     from flavrpromo.calendar import Tile
     t = Tile(kind="scheduled", name="Mochi", at=1796300000.0, person_id=7)
     assert f'data-spot="{t.key}"' in render._spot(t)
+
+
+async def test_talent_add_from_the_website_admin_page():
+    """The website's "Add a talent" (vtuberhq-site dashboard.talents_add, op talent_add): followed in the
+    group's server like /friend add, only by the owner or a manager of that server."""
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    edit = lambda by, **d: {"id": 1, "op": "talent_add", "by": str(by), "data": d}      # noqa: E731
+
+    async def refused(e):
+        try:
+            await a.apply(e)
+        except Refused as why:
+            return str(why)
+        raise AssertionError(f"{e['data']} by {e['by']} was saved")
+
+    new = dict(group="flavr", name="Nova", platform="twitch", handle="novanight")
+    assert "not allowed" in await refused(edit(TALENT, **new))
+    assert "not allowed" in await refused(edit(MANAGER, **new))          # MANAGER manages OTHER only
+    await a.apply(edit(OWNER, **new))
+    nova = s.person("Nova")
+    assert nova is not None and nova["grp"] == "flavr" and s.account_owner("twitch", "novanight") == nova["id"]
+    # the same channel again: already on the list here
+    assert "already on the list as Nova" in await refused(edit(OWNER, **dict(new, name="Nova Again")))
+    # a manager of OTHER adds the same channel there: Art Pals now follows Nova under her own name
+    await a.apply(edit(MANAGER, group="main-0002", name="Somebody", platform="twitch", handle="NovaNight"))
+    with s.as_server(OTHER):
+        assert s.person("Nova") is not None and s.person("Somebody") is None
+    # a name another server follows, with a channel it doesn't have: only the owner may
+    await a.apply(edit(OWNER, group="flavr", name="Lumi", platform="youtube", handle="@lumi"))
+    assert "another server" in await refused(edit(MANAGER, group="main-0002", name="Lumi", platform="kick", handle="lumi"))
+    for bad in (dict(new, group="nope"), dict(new, platform="myspace"), dict(new, handle=""), dict(new, name=5)):
+        await refused(edit(OWNER, **bad))
