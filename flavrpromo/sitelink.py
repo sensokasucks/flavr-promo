@@ -63,6 +63,10 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   talent_picture               like talent_update (the talent, a manager, the owner)
   talent_link                  the owner or Manage Server in a server that follows them (the same as
                                /talent link), never to an account already linked to someone else.
+  talent_email_link            like talent_link (owner or a manager): the website's email sign-in ("m" + 16
+                               hex) for that talent, kept in kv EMAIL_LINKS_KEY, never as discord_user.
+  by = an email person         only talent_update / promo_add / promo_update / promo_remove / talent_picture
+                               (EMAIL_OPS) of the ONE talent linked to them; nothing else.
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
                                ``by`` is the manager even when the person accepted an invite link.
@@ -129,6 +133,14 @@ PUSH_AT_LEAST = 300          # seconds: send the data again after this long even
 TIMEOUT = 30                 # seconds for one request to the website
 MAX_KEY = 31                 # the website's group key limit (vtuberhq/groups.py KEY_RE: 1 + 30)
 SNOWFLAKE_RE = re.compile(r"^[0-9]{15,21}$")
+# A website email sign-in's id ("m" + 16 hex; vtuberhq-site feature "emailtalents", docs/SYNC.md
+# talent_email_link). Such a person has no Discord account: they may only change the ONE talent the
+# website linked them to (kv EMAIL_LINKS_KEY), never act as a manager or the owner.
+EMAIL_PERSON_RE = re.compile(r"^m[0-9a-f]{16}$")
+EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id}; shared (store.SHARED_KEYS "site_")
+# what an email-linked talent may do on their own page (the talent's own edits; community_public stays
+# Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
+EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -140,6 +152,11 @@ AHEAD_DAYS = 8               # planned streams this far ahead
 BEHIND_DAYS = 8              # finished streams this far back
 GAMES_DAYS = 90              # games counted over this many days
 MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
+# the website's talent page (Sen 2026-12-10): games in one wrap card's "Played", VODs under one game,
+# genres per game. Limits = vtuberhq-site sitedata MAX_PLAYED / MAX_GAME_VODS / MAX_GENRES.
+MAX_PLAYED, MAX_GAME_VODS, MAX_GENRES = 6, 3, 3
+PARTNER_DAYS, MAX_PARTNERS = 90, 6   # "Streams with": collabs this far back, at most this many people
+GAME_LOOKUPS_PER_ROUND = 2   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
@@ -268,6 +285,17 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                          "game": (r.get("game") or "")[:GAME_LEN], "since": int(r["started_at"]),
                          "platforms": _json_list(r.get("platforms")),
                          "thumb": _thumb(auto, r.get("thumb") or "", live=True)}
+    # each finished stream's games in the order played, minutes each, a game played twice in a row
+    # counted once ("Just Chatting 17 min → Overwatch 5 h 42 min" on the website's wrap cards)
+    played: Dict[int, List[Dict[str, Any]]] = {}
+    for g in raw.get("played", []):
+        rows = played.setdefault(int(g["session_id"]), [])
+        mins = max(0, int((float(g["ended_at"] or g["started_at"]) - float(g["started_at"])) // 60))
+        name = str(g["game"])[:GAME_LEN]
+        if rows and rows[-1]["game"].lower() == name.lower():
+            rows[-1]["min"] += mins
+        else:
+            rows.append({"game": name, "min": mins})
     for r in raw["past"]:
         started.setdefault(int(r["person_id"]), []).append(float(r["started_at"]))
         f = one(r["person_id"])
@@ -276,7 +304,9 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                               "title": (r.get("title") or "")[:TITLE_LEN], "game": (r.get("game") or "")[:GAME_LEN],
                               "url": r.get("vod_url") or r.get("url") or "",
                               "thumb": _thumb(auto, r.get("vod_thumb") or r.get("thumb") or ""),
-                              "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else ""})
+                              "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else "",
+                              "played": played.get(int(r["id"]), [])[:MAX_PLAYED] if r.get("id") else [],
+                              "peak": int(r.get("viewers") or 0)})
     # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
     planned = [dict(r) for r in raw["planned"]]
     today = datetime.fromtimestamp(now, tz).date()
@@ -316,12 +346,60 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                                  "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
                                  "platform": r.get("platform") or "", "collab": collab(pid, at),
                                  "thumb": _thumb(auto, r.get("thumb") or "")})
+    # the newest VODs of each game, per person (the website's "Games": VODs of each game)
+    vods: Dict[Tuple[int, str], List[Dict[str, Any]]] = {}
+    for v in raw.get("game_vods", []):
+        rows = vods.setdefault((int(v["person_id"]), str(v["game"]).lower()), [])
+        if len(rows) < MAX_GAME_VODS and not any(x["at"] == int(v["started_at"]) for x in rows):
+            rows.append({"at": int(v["started_at"]), "url": v["vod_url"], "title": (v.get("title") or "")[:TITLE_LEN]})
+    from . import gameinfo
     for r in raw["games"]:
         f = one(r["person_id"])
         if len(f["games"]) < MAX_GAMES:
-            f["games"].append({"name": str(r["game"])[:GAME_LEN], "streams": int(r["streams"])})
+            name = str(r["game"])[:GAME_LEN]
+            # what IGDB said about it (gameinfo, kept 30 days; SiteLink._game_lookups asks for missing ones):
+            # its page, genres, year and cover (an automatic picture, kind "cover")
+            info = gameinfo.cached(store, name)
+            cover = info.get("cover") or ""
+            f["games"].append({"name": name, "streams": int(r["streams"]), "link": info.get("link") or "",
+                               "genres": list(info.get("genres") or [])[:MAX_GENRES], "year": info.get("year") or "",
+                               "cover": auto.use("cover:" + cover, cover) if auto is not None and cover else "",
+                               "vods": vods.get((int(r["person_id"]), name.lower()), [])})
     for r in raw["signoffs"]:
         one(r["person_id"])["signoffs"].append({"line": r["line"], "emoji": r.get("emoji") or ""})
+    # the website's stats strip (Sen 2026-12-10): the last 30 days' streams, hours, longest stream (minutes)
+    # and the game played longest; only for someone who streamed in those days
+    for r in raw.get("month", []):
+        st = one(r["person_id"]).setdefault("stats", {"streams": 0, "minutes": 0, "longest": 0, "top_game": ""})
+        mins = max(0, int((float(r["ended_at"]) - float(r["started_at"])) // 60))
+        st["streams"] += 1
+        st["minutes"] += mins
+        st["longest"] = max(st["longest"], mins)
+    from .games import NON_GAMES
+    top: Dict[int, Tuple[float, str]] = {}
+    for g in raw.get("month_games", []):
+        pid = int(g["person_id"])
+        if str(g["game"]).lower() not in NON_GAMES and float(g["secs"] or 0) > top.get(pid, (0.0, ""))[0]:
+            top[pid] = (float(g["secs"]), str(g["game"])[:GAME_LEN])
+    for pid, (_, game) in top.items():
+        if "stats" in out.get(pid, {}):
+            out[pid]["stats"]["top_game"] = game
+    # "Streams with" (Sen 2026-12-10): the people each one had confirmed collabs with in the last 90 days,
+    # most often first (collabs rows: the stream's owner + its partners of kind "person")
+    try:
+        recent = store.collabs_between(now - PARTNER_DAYS * 86400, now + AHEAD_DAYS * 86400, "confirmed")
+    except Exception:            # an older database without collabs
+        recent = []
+    together: Dict[int, Dict[int, int]] = {}
+    for c in recent:
+        people_in = {int(c["person_id"])} | {int(p["key"]) for p in c.get("partners") or []
+                                              if p.get("kind") == "person" and str(p.get("key", "")).isdigit()}
+        for a in people_in:
+            for b in people_in - {a}:
+                together.setdefault(a, {})[b] = together.setdefault(a, {}).get(b, 0) + 1
+    for pid, counts in together.items():
+        best = sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_PARTNERS]
+        one(pid)["partners"] = [{"id": str(b), "times": n} for b, n in best]
     return out
 
 
@@ -409,7 +487,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
             if sk and not f["hidden"] and sk not in keys:
                 keys.append(sk)
         promos = [_promo(r) for r in merch_by.get(int(p["id"]), [])]
-        f = facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [], "games": [], "signoffs": []}
+        f = {"stats": None, "partners": [], **(facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [],
+                                                                         "games": [], "signoffs": []})}
         channels = [{"platform": a["platform"], "handle": a.get("display") or a["handle"], "url": channel_url(a)}
                     for a in p.get("accounts") or [] if channel_url(a)]
         talents.append({"id": str(p["id"]), "name": p["name"], "discord_id": p.get("discord_user") or "",
@@ -470,6 +549,15 @@ class EditApplier:
     async def apply(self, edit: Dict[str, Any]) -> None:
         """Save ``edit`` (one entry of GET /api/sync/edits) or raise Refused."""
         op, data, by = edit.get("op"), edit.get("data"), edit.get("by")
+        if isinstance(data, dict) and isinstance(by, str) and EMAIL_PERSON_RE.match(by):
+            # a talent signed in by email (no Discord account): only their own talent's own edits
+            if op not in EMAIL_OPS:
+                raise Refused("only the talent's own page changes can come from an email sign-in")
+            person = self._person(data.get("talent"))
+            if self.email_person(person["id"]) != by:
+                raise Refused("not allowed (that email sign-in isn't linked to this talent)")
+            await getattr(self, "_" + op)(person, data, 0)
+            return
         if not isinstance(data, dict) or not isinstance(by, str) or not SNOWFLAKE_RE.match(by):
             raise Refused("not understood")
         uid = int(by)
@@ -478,9 +566,10 @@ class EditApplier:
         elif op == "community_public":
             await self._community_public(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
-                    "talent_picture", "talent_link"):
+                    "talent_picture", "talent_link", "talent_email_link"):
             person = self._person(data.get("talent"))
-            await self._may_change_talent(person, uid, manager_only=op in ("promo_hide", "talent_link"))
+            await self._may_change_talent(person, uid,
+                                          manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -625,6 +714,30 @@ class EditApplier:
             fields["schedule_until"] = until if name else 0
         self.store.set_pictures(person["id"], **fields)
 
+    def email_person(self, talent_id: int) -> str:
+        """The website email sign-in linked to this talent ("" = none; kv EMAIL_LINKS_KEY, set only by
+        _talent_email_link). Read by apply for edits whose ``by`` is an email person."""
+        return str((self.store.get(EMAIL_LINKS_KEY) or {}).get(str(talent_id)) or "")
+
+    async def _talent_email_link(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """A manager linked (the person accepted an invite and has the authenticator on) or unlinked an
+        email sign-in for this talent on the website (vtuberhq-site feature "emailtalents"). Kept apart
+        from people.discord_user: it is never a Discord id. One email person per talent, one talent per
+        email person. No email address ever comes here, only the "m..." id."""
+        pid = data.get("person")
+        if not isinstance(pid, str) or (pid and not EMAIL_PERSON_RE.match(pid)):
+            raise Refused("not understood")
+        links = dict(self.store.get(EMAIL_LINKS_KEY) or {})
+        if pid:
+            other = next((t for t, p in links.items() if p == pid and t != str(person["id"])), None)
+            if other:
+                name = next((p["name"] for p in self.store.everyone() if str(p["id"]) == other), "another talent")
+                raise Refused(f"that email sign-in is linked to {name}")
+            links[str(person["id"])] = pid
+        else:
+            links.pop(str(person["id"]), None)
+        self.store.put(EMAIL_LINKS_KEY, links)
+
     async def _talent_link(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         """A manager (or the owner) linked or unlinked this talent's Discord account on the website,
         by id or with an invite link the person accepted: the same as /talent link (flavrpromo/talent.py)."""
@@ -713,7 +826,7 @@ class EditApplier:
         if len(self.store.merch(person["id"])) >= MAX_ITEMS:
             raise Refused(f"{person['name']} already has {MAX_ITEMS} promos")
         row_id = self.store.merch_add(person_id=person["id"], hidden=1 if p.get("hidden") is True else 0,
-                                      added_by=f"website:{uid}", **fields)
+                                      added_by=f"website:{uid or 'email'}", **fields)
         pid = p.get("id")
         if isinstance(pid, str) and pid.startswith("s-") and PROMO_ID_RE.match(pid):
             ids = dict(self.store.get("site_promo_ids") or {})
@@ -979,6 +1092,9 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
             for field in ("thumb", "recap"):
                 if PICTURE_NAME_RE.match(st.get(field) or ""):
                     out[st[field]] = field
+        for game in t.get("games") or []:               # IGDB covers (talent page "Games")
+            if PICTURE_NAME_RE.match(game.get("cover") or ""):
+                out[game["cover"]] = "cover"
     for g in snap.get("groups", []):
         if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
             out[g["board"]["picture"]] = "board"
@@ -992,8 +1108,12 @@ class SiteLink:
 
     def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
                  copies: Optional[PictureCopies] = None, archive: Any = None,
-                 auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None):
+                 auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None,
+                 game_info: Any = None):
         self.settings, self.store, self.applier = settings, store, applier
+        # gameinfo.GameInfo (IGDB): ``_game_lookups`` asks it about the website's games it knows nothing
+        # of yet (link, genres, cover); None = only what it already kept is sent
+        self.game_info = game_info
         # automatic pictures (Sen 2026-12-10): DATA_DIR/site_auto (``AutoPictures``); ``images`` = the
         # calendar's render.ImageCache (fetches platform pictures, once each); ``boards`` = the home
         # server's calendar_post.CalendarPoster (``site_board`` draws a week board with its spots).
@@ -1086,6 +1206,7 @@ class SiteLink:
         if self.auto is not None:
             await self._send_auto(snap, missing)
             await self._fetch_auto()
+        await self._game_lookups(snap)           # games the next push can name a page / cover for
         if self.archive is not None:
             await self._archive_if_due()
         status = dict(self.store.get("site_status") or {})
@@ -1161,6 +1282,31 @@ class SiteLink:
             except Exception as err:            # a picture the website refuses: logged, tried next round
                 log.warning("Couldn't send automatic picture %s to the website: %s", name, err)
         self.auto.tidy()
+
+    async def _game_lookups(self, snap: Dict[str, Any]) -> None:
+        """Ask IGDB (gameinfo.GameInfo.lookup: one look-up per game, kept 30 days, a miss asked again
+        after a week) about the website's games that have no page link yet, at most
+        GAME_LOOKUPS_PER_ROUND a round, so the next push carries their link, genres and cover."""
+        if self.game_info is None:
+            return
+        from .games import NON_GAMES
+        names = []
+        for t in snap.get("talents", []):
+            for g in t.get("games") or []:
+                if not g.get("link") and g["name"].lower() not in NON_GAMES and g["name"] not in names:
+                    names.append(g["name"])
+        asked = 0
+        for name in names:
+            row = self.store.get(f"game_info.{name.strip().lower()}") or {}
+            if row and not row.get("name") and time.time() - float(row.get("at") or 0) < 7 * 86400:
+                continue                         # IGDB didn't know it a short while ago
+            if asked >= GAME_LOOKUPS_PER_ROUND:
+                break
+            asked += 1
+            try:
+                await self.game_info.lookup(name)
+            except Exception as err:
+                log.info("Game look-up for the website (%s) failed: %s", name, err)
 
     async def _fetch_auto(self) -> None:
         """Fetch the platform pictures the last snapshot wanted (``AutoPictures.wanted``) through the

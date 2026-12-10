@@ -5,7 +5,8 @@ import json
 import time
 
 from flavrpromo import groups, merch
-from flavrpromo.sitelink import EditApplier, Refused, SiteLink, build_snapshot, pictures_in_use, signature, site_key
+from flavrpromo.sitelink import (AutoPictures, EditApplier, Refused, SiteLink, auto_in_use, build_snapshot,
+                                 pictures_in_use, signature, site_key)
 from flavrpromo.store import Store
 
 HOME, OTHER = 100000000000000001, 100000000000000002
@@ -231,6 +232,64 @@ def test_snapshot_carries_talent_page_facts():
     assert json.dumps(snap)                                  # plain JSON all the way down
 
 
+def test_snapshot_carries_played_games_peak_and_game_facts(tmp_path):
+    """Sen 2026-12-10 (talent page panache): a finished stream's games in order with minutes and its peak,
+    each game's IGDB page / genres / year / cover (an automatic picture) and its newest VODs."""
+    s, mochi, kuro = world()
+    now = 1796300000.0
+    done = s.start_session(mochi, now - 7200, title="Farm day", url="https://twitch.tv/mochitv")
+    s.segment_add(done, mochi, "Just Chatting", now - 7200)
+    s.segment_close(done, now - 7200 + 17 * 60)
+    s.segment_add(done, mochi, "Stardew Valley", now - 7200 + 17 * 60)
+    s.segment_close(done, now - 600)
+    s.update_session(done, ended_at=now - 600, vod_url="https://twitch.tv/videos/7", viewers=42)
+    s.put("game_info.stardew valley", {"name": "Stardew Valley", "link": "https://www.igdb.com/games/stardew-valley",
+                                        "genres": ["Simulator", "RPG", "Indie", "More"], "year": "2016",
+                                        "cover": "https://images.igdb.com/igdb/image/upload/t_cover_big/abc.jpg",
+                                        "v": 3, "at": now})
+    auto = AutoPictures(tmp_path)
+    snap = build_snapshot(s, tz="America/New_York", now=now, auto=auto)
+    m = next(t for t in snap["talents"] if t["name"] == "Mochi")
+    p = m["past"][0]
+    assert p["played"] == [{"game": "Just Chatting", "min": 17}, {"game": "Stardew Valley", "min": 93}]
+    assert p["peak"] == 42
+    g = next(g for g in m["games"] if g["name"] == "Stardew Valley")
+    assert g["link"].startswith("https://www.igdb.com/") and g["genres"] == ["Simulator", "RPG", "Indie"]
+    assert g["year"] == "2016" and g["vods"] == [{"at": int(now - 7200), "url": "https://twitch.tv/videos/7",
+                                                  "title": "Farm day"}]
+    assert g["cover"] == "" and list(auto.wanted.values()) == ["https://images.igdb.com/igdb/image/upload/t_cover_big/abc.jpg"]
+    auto.save(next(iter(auto.wanted)), b"jpg")                              # fetched like any platform picture
+    snap = build_snapshot(s, tz="America/New_York", now=now, auto=auto)
+    g = next(g for g in next(t for t in snap["talents"] if t["name"] == "Mochi")["games"] if g["name"] == "Stardew Valley")
+    assert g["cover"] and auto_in_use(snap)[g["cover"]] == "cover"
+    jc = next(g for g in m["games"] if g["name"] == "Just Chatting")
+    assert jc["link"] == "" and jc["cover"] == ""                           # nothing known: plain
+    # the stats strip: last 30 days (one 1 h 50 min stream; Just Chatting never counts as the top game)
+    assert m["stats"] == {"streams": 1, "minutes": 110, "longest": 110, "top_game": "Stardew Valley"}
+    k = next(t for t in snap["talents"] if t["name"] == "Kuro")
+    assert k["stats"] is None and k["partners"] == []
+
+
+def test_snapshot_names_collab_partners():
+    s, mochi, kuro = world()
+    now = 1796300000.0
+    for n in range(2):
+        s.collab_add(mochi, now - (n + 1) * 86400, [{"kind": "person", "key": str(kuro), "name": "Kuro"}],
+                     state="confirmed")
+    s.collab_add(mochi, now - 3 * 86400, [{"kind": "person", "key": str(kuro), "name": "Kuro"}], state="suggested")
+    snap = build_snapshot(s, tz="America/New_York", now=now)
+    t = {t["name"]: t for t in snap["talents"]}
+    assert t["Mochi"]["partners"] == [{"id": str(kuro), "times": 2}]       # only confirmed ones count
+    assert t["Kuro"]["partners"] == [{"id": str(mochi), "times": 2}]       # both ways
+
+
+def test_igdb_cover_is_kept_with_the_game():
+    from flavrpromo import gameinfo
+    row = gameinfo.shape({"name": "Stardew Valley", "cover": {"image_id": "co1abc"}, "url": "https://www.igdb.com/games/x"})
+    assert row["cover"] == "https://images.igdb.com/igdb/image/upload/t_cover_big/co1abc.jpg" and row["v"] == 3
+    assert gameinfo.shape({"name": "X", "cover": {"image_id": "../../x"}})["cover"] == ""
+
+
 async def test_talent_page_fields_from_the_website():
     s, mochi, kuro = world()
     a = EditApplier(s, OWNER, manages_other_only)
@@ -312,6 +371,41 @@ async def test_discord_links_from_the_website():
         assert "Mochi" in str(why)
     await a.apply({"op": "talent_link", "by": str(OWNER), "data": {"talent": str(mochi), "discord_id": ""}})
     assert next(p for p in s.everyone() if p["id"] == mochi)["discord_user"] == ""
+
+
+async def test_email_linked_talent_from_the_website():
+    """vtuberhq-site feature "emailtalents" (2026-12-10): a manager links an email sign-in ("m" + 16 hex) to
+    a talent; from then on that person's own page edits are accepted, and nothing else from them."""
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    me, other = "m0123456789abcdef", "mfedcba9876543210"
+    edit = lambda op, by, **d: {"id": 1, "op": op, "by": str(by), "data": d}      # noqa: E731
+
+    async def refused(e):
+        try:
+            await a.apply(e)
+        except Refused as why:
+            return str(why)
+        raise AssertionError(f"{e['op']} by {e['by']} was saved")
+
+    # not linked yet: refused; the talent themselves can't link an email, a manager can
+    assert "not allowed" in await refused(edit("talent_update", me, talent=str(kuro), tagline="x"))
+    await refused(edit("talent_email_link", TALENT, talent=str(mochi), person=me, via="invite"))
+    await a.apply(edit("talent_email_link", MANAGER, talent=str(kuro), person=me, via="invite"))
+    assert next(p for p in s.everyone() if p["id"] == kuro)["discord_user"] in ("", None)   # never a Discord id
+    await a.apply(edit("talent_update", me, talent=str(kuro), tagline="Night owl"))
+    assert s.person_anywhere("Kuro")["tagline"] == "Night owl"
+    # only their own talent, only their own page's changes
+    await refused(edit("talent_update", me, talent=str(mochi), tagline="x"))
+    await refused(edit("promo_hide", me, talent=str(kuro), promo="1", hidden=True))
+    await refused(edit("talent_link", me, talent=str(kuro), discord_id=""))
+    await refused(edit("community_public", me, talent=str(kuro), on=True))
+    await refused(edit("talent_update", other, talent=str(kuro), tagline="x"))
+    # one email person, one talent; bad ids refused; unlinking stops their edits
+    assert "Kuro" in await refused(edit("talent_email_link", OWNER, talent=str(mochi), person=me))
+    await refused(edit("talent_email_link", OWNER, talent=str(mochi), person="someone@example.com"))
+    await a.apply(edit("talent_email_link", MANAGER, talent=str(kuro), person="", via="manager"))
+    await refused(edit("talent_update", me, talent=str(kuro), tagline="x"))
 
 
 async def test_picture_copies_download_and_send_back(tmp_path):

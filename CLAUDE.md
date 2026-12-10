@@ -57,6 +57,9 @@ Rules
   saving. The push format must match vtuberhq-site docs/SYNC.md; change both repos together.
   Website pictures: names only in people.picture / banner / schedule_pic; the files' copies in
   DATA_DIR/site_pictures (`sitelink.PictureCopies`), never served by this bot.
+  Email-linked talents (2026-12-10, website feature "emailtalents"): `talent_email_link` (manager/owner only) keeps
+  the website's email sign-in id ("m" + 16 hex, `sitelink.EMAIL_PERSON_RE`) in kv `site_email_people`, never in
+  discord_user; edits with that id as `by` are accepted only for `sitelink.EMAIL_OPS` of that one talent.
   Community streams on the website (2026-12-03): only people in kv "promo.public" (their own yes,
   `/community website` or the website's "community_public" edit, which only the talent themselves may
   make); the push never carries a poster's Discord name or id (`sitelink._community`).
@@ -64,6 +67,9 @@ Rules
   stream thumbnails, wrap pictures (bot.py `_recap_for_site`) and the week board with clickable spots
   (`CalendarPoster.site_board`, render `_spot` / `Screenshotter.png_spots`); fields = vtuberhq-site docs/SYNC.md
   "Automatic pictures".
+  Talent page extras (Sen 2026-12-10): past streams carry "played" (segments in order) and "peak"; games carry
+  IGDB's link / genres / year / cover (gameinfo.cached; cover = an automatic picture, kind "cover") and their
+  newest VODs; talents carry 30-day "stats" and collab "partners" (confirmed collabs, 90 days); `SiteLink._game_lookups` asks IGDB about at most GAME_LOOKUPS_PER_ROUND unknown games a round.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the

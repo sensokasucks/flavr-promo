@@ -14,6 +14,13 @@ the old values back; a manager linking a talent to a Discord account, by id or w
 back here, are checked again, and are saved into the bot's own database. Linking from the website is
 the same as `/talent link`: only Manage Server or you, never an account already linked to someone else.
 
+**Talents without Discord (2026-12-10, website feature `emailtalents`):** a manager can also link a talent
+to a website **email sign-in** (`talent_email_link`, an id like `m0123456789abcdef`, never an email
+address). The bot keeps it in kv `site_email_people` (talent id -> that id), apart from the Discord link.
+From then on that person's own page changes (name, tagline, bio, links, sign-off lines, pictures, their
+promos) are accepted, for that one talent only; they can't hide changes, link accounts, or set community
+streams (those come from Discord posts). Unlinking on the website stops their changes at once.
+
 **Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
 message menu) go to the website's **Community** group page only for people who said yes:
 `/community website show:True` in Discord, or a talent ticking "Show my community calendar streams" on
@@ -168,3 +175,15 @@ The bot isn't a person and can't type the email code, so it gets its own pass.
 A **new** key (part 1 again, saved as the live one), `SITE_SYNC_KEY` on the live website stack and on
 the live bot stack, `SITE_URL=https://vtuberhq.com` on the live bot, and **no** `SITE_ACCESS_*` (the
 live website isn't behind Access).
+
+## Talent page extras (2026-12-10)
+
+For the website's livelier talent pages each finished stream also carries `played` (its games in order
+with minutes, from `segments`) and `peak` (the most viewers seen), and each most-streamed game carries
+what IGDB said about it (`gameinfo`: its page link, genres, year, cover) plus its newest VODs. The cover
+is an automatic picture (kind `cover`, fetched from IGDB's image server like any platform picture). A game
+nothing is known about yet is looked up on IGDB by the website link itself, at most
+`GAME_LOOKUPS_PER_ROUND` a round (each kept 30 days, a miss asked again after a week). Each talent also
+carries `stats` (the last 30 days: streams, minutes, longest stream in minutes, the game played longest;
+`null` when they didn't stream) and `partners` (people they had confirmed collabs with in the last 90 days,
+`[{"id", "times"}]`, most often first). Fields: vtuberhq-site docs/SYNC.md.
