@@ -95,3 +95,39 @@ async def test_stream_games_reach_the_push_and_the_playthroughs():
     await refused(a, edit("stream_games", TALENT, talent=str(mochi), at=planned, games=["a", "b", "c", "d", "e"]))
     await refused(a, edit("stream_games", TALENT, talent=str(mochi), at="soon", games=["X"]))
     await refused(a, edit("stream_games", TALENT, talent=str(mochi), at=planned, games=[""]))
+
+
+async def test_stream_collab_marks_members_on_and_off_the_list():
+    """Sen 2026-12-11: "let them mark collab streams ... and the collab members", "include collab members not
+    on the site": a followed talent's overlapping stream is linked, anyone else is a tag with their link."""
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    at = int(NOW + DAY)
+    s.replace_scheduled(mochi, "twitch", [{"key": "t1", "at": at, "title": "Spooky night", "url": "https://twitch.tv/mochitv"}], now=NOW)
+    lulu = s.add_person("Lulu", "flavr")                      # followed in the home server, streams at the same time
+    s.replace_scheduled(lulu, "twitch", [{"key": "l1", "at": at + 900, "title": "Spooky night (Lulu POV)",
+                                          "url": "https://twitch.tv/lulu"}], now=NOW)
+    await a.apply(edit("stream_collab", TALENT, talent=str(mochi), at=at, on=True,
+                       **{"with": [{"talent": str(lulu)}, {"talent": str(kuro)},
+                                   {"name": "Tofu Ichigo", "url": "https://twitch.tv/tofu"}]}))
+    snap = build_snapshot(s, tz="UTC", now=NOW)
+    st = talent(snap)["streams"][0]
+    assert st["collab"] is True
+    assert {"talent": str(lulu), "name": "Lulu", "url": ""} in st["collab_with"]
+    assert {"talent": str(kuro), "name": "Kuro", "url": ""} in st["collab_with"]      # no stream then: still them
+    assert {"talent": "", "name": "Tofu Ichigo", "url": "https://twitch.tv/tofu"} in st["collab_with"]
+    ls = talent(snap, "Lulu")["streams"][0]
+    assert ls["collab"] is True and any(w["talent"] == str(mochi) for w in ls["collab_with"])    # linked
+    # changing the members replaces them; off takes the mark away
+    await a.apply(edit("stream_collab", TALENT, talent=str(mochi), at=at, on=True, **{"with": [{"name": "Cara", "url": ""}]}))
+    st = talent(build_snapshot(s, tz="UTC", now=NOW))["streams"][0]
+    assert [w["name"] for w in st["collab_with"]] == ["Cara"]
+    await a.apply(edit("stream_collab", TALENT, talent=str(mochi), at=at, on=False, **{"with": []}))
+    st = talent(build_snapshot(s, tz="UTC", now=NOW))["streams"][0]
+    assert st["collab"] is False and st["collab_with"] == []
+    # checks
+    await refused(a, edit("stream_collab", STRANGER, talent=str(mochi), at=at, on=True, **{"with": [{"name": "X", "url": ""}]}))
+    await refused(a, edit("stream_collab", TALENT, talent=str(mochi), at=at, on=True, **{"with": []}))
+    await refused(a, edit("stream_collab", TALENT, talent=str(mochi), at=at, on=True, **{"with": [{"talent": "999999"}]}))
+    await refused(a, edit("stream_collab", TALENT, talent=str(mochi), at=at, on=True,
+                          **{"with": [{"name": "X", "url": "javascript:alert(1)"}]}))

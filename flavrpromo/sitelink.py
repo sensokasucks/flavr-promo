@@ -83,6 +83,9 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                the series; the website applies them
   stream_games                 (Sen 2026-12-11) the same people: the games of one stream (kv
                                series.STREAM_GAMES_KEY), pushed as "games" (``_games_for``)
+  stream_collab                (Sen 2026-12-11) the same people: one stream marked a collab (or not) with
+                               who, followed people and anyone else; kept as a confirmed hand-made collab
+                               (flavrpromo/collabs.py, like /collab add), pushed as "collab_with"
   games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
@@ -158,7 +161,8 @@ EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id
 # what an email-linked talent may do on their own page (the talent's own edits; community_public stays
 # Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
 EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture",
-             "series_add", "series_update", "series_remove", "series_hide", "series_episodes", "stream_games")
+             "series_add", "series_update", "series_remove", "series_hide", "series_episodes", "stream_games",
+             "stream_collab")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -184,6 +188,7 @@ MAX_SERIES = 16              # series per talent in one push (playthroughs + the
 # a playlist showed only its number); AUTO_PER_ROUND still keeps the fetching to a few pictures a round
 EP_THUMBS = 60               # = series.MAX_EPISODES
 GAMES_PER_STREAM = 4         # games one stream may name on the website (vtuberhq-site sitedata.GAMES_PER_STREAM)
+MAX_COLLAB_WITH = 8          # people one stream's collab names (website sitedata.MAX_COLLAB_WITH, edit stream_collab)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
@@ -314,8 +319,24 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
     from . import series as _series
     named = _series.stream_games(store)
 
+    # confirmed collabs (flavrpromo/collabs.py: the owner's, and since Sen 2026-12-11 the talents' own from the
+    # website's My streams, edit stream_collab): every live / planned / finished stream gets "collab" (gold) and
+    # "collab_with" (who, ``_collab_with``)
+    try:
+        confirmed = store.collabs_between(now - BEHIND_DAYS * 86400 - MATCH_WINDOW, now + AHEAD_DAYS * 86400, "confirmed")
+    except Exception:            # an older database without collabs: no gold marks, nothing else lost
+        confirmed = []
+
+    # a tagged name that IS someone on the master list (a talent named on My streams who had no stream at that
+    # time becomes a tag in collabs.add) still links to their page: normalised name -> person id
+    from .collabs import norm as _norm
+    by_name = {_norm(p["name"]): int(p["id"]) for p in store.everyone()}
+
     def games_of(item: Dict[str, Any], pid: int, at: float) -> Dict[str, Any]:
-        return _games_for(item, named.get(str(pid), []), at)
+        item = _games_for(item, named.get(str(pid), []), at)
+        withs = _collab_with(confirmed, int(pid), at, by_name)
+        item.update(collab=withs is not None, collab_with=withs or [])
+        return item
 
     started: Dict[int, List[float]] = {}
     for r in raw["open"]:
@@ -362,20 +383,6 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
             at = datetime(d.year, d.month, d.day, int(m["minute"]) // 60, int(m["minute"]) % 60, tzinfo=tz).timestamp()
             planned.append({"person_id": m["person_id"], "at": at, "title": m.get("title") or "", "game": "",
                             "url": "", "platform": m.get("platform") or ""})
-    try:
-        confirmed = store.collabs_between(now - 6 * 3600, now + AHEAD_DAYS * 86400, "confirmed")
-    except Exception:            # an older database without collabs: no gold marks, nothing else lost
-        confirmed = []
-
-    def collab(pid: int, at: float) -> bool:
-        for c in confirmed:
-            if abs(float(c["at"]) - at) >= MATCH_WINDOW:
-                continue
-            if int(c["person_id"]) == pid or any(p.get("kind") == "person" and str(p.get("key")) == str(pid)
-                                                 for p in c.get("partners") or []):
-                return True
-        return False
-
     for r in sorted(planned, key=lambda r: float(r["at"])):
         pid, at = int(r["person_id"]), float(r["at"])
         if at < now - 6 * 3600 or at >= now + AHEAD_DAYS * 86400:
@@ -388,7 +395,7 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
         if len(f["streams"]) < MAX_STREAMS:
             f["streams"].append(games_of({"at": int(at), "title": (r.get("title") or "")[:TITLE_LEN],
                                  "game": (r.get("game") or "")[:GAME_LEN], "url": r.get("url") or "",
-                                 "platform": r.get("platform") or "", "collab": collab(pid, at),
+                                 "platform": r.get("platform") or "",
                                  "thumb": _thumb(auto, r.get("thumb") or ""),
                                  "premiere": r.get("platform") == "youtube" and is_premiere(r.get("url") or "",
                                                                                              str(r.get("item_key") or ""))},
@@ -450,6 +457,37 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
     for pid, extra in _videos(store, now, auto).items():
         one(pid).update(extra)
     return out
+
+
+def _collab_with(confirmed: List[Dict[str, Any]], pid: int, at: float,
+                 by_name: Optional[Dict[str, int]] = None) -> Optional[List[Dict[str, str]]]:
+    """Who a stream of ``pid`` starting at ``at`` is a collab with, for the push (Sen 2026-12-11, the website's
+    "collab_with", vtuberhq-site docs/SYNC.md): None = not a confirmed collab; else up to MAX_COLLAB_WITH
+    [{"talent" (a person id = the website's talent id, "" for anyone else), "name", "url" (a tagged person's
+    channel link, "" = none)}]. ``confirmed`` = Store.collabs_between rows. The person's own row within
+    MATCH_WINDOW gives its partners (people, groups, tagged names: also people the bot doesn't follow); a
+    row of someone else that names ``pid`` (not hand-linked, see collabs.mark) gives that someone. ``by_name``
+    (collabs.norm(name) -> person id): a tag with a followed person's name counts as that person."""
+    from .collabs import norm
+    for c in confirmed:
+        if abs(float(c["at"]) - at) >= MATCH_WINDOW:
+            continue
+        if int(c["person_id"]) == pid:
+            out = []
+            for p in c.get("partners") or []:
+                person = p.get("kind") == "person" and str(p.get("key", "")).isdigit()
+                known = (by_name or {}).get(norm(str(p.get("name") or ""))) if not person else None
+                if known == pid:
+                    continue
+                if p.get("name"):
+                    tid = str(p["key"]) if person else (str(known) if known else "")
+                    out.append({"talent": tid, "name": str(p["name"])[:NAME_MAX],
+                                "url": "" if person else str(p.get("url") or "")[:PROMO_URL_MAX]})
+            return out[:MAX_COLLAB_WITH]
+        if not c.get("link") and any(p.get("kind") == "person" and str(p.get("key")) == str(pid)
+                                     for p in c.get("partners") or []):
+            return [{"talent": str(c["person_id"]), "name": str(c.get("name") or "")[:NAME_MAX], "url": ""}]
+    return None
 
 
 def _games_for(item: Dict[str, Any], entries: List[Dict[str, Any]], at: float) -> Dict[str, Any]:
@@ -730,7 +768,7 @@ class EditApplier:
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
                     "talent_picture", "talent_link", "talent_email_link",
                     "series_add", "series_update", "series_remove", "series_hide", "series_episodes",
-                    "stream_games"):
+                    "stream_games", "stream_collab"):
             person = self._person(data.get("talent"))
             await self._may_change_talent(person, uid,
                                           manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
@@ -1021,6 +1059,44 @@ class EditApplier:
             if name.lower() not in {x.lower() for x in games}:
                 games.append(name)
         series.set_stream_games(self.store, person["id"], at, games)
+
+    async def _stream_collab(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """The website's My streams (Sen 2026-12-11: "let them mark collab streams ... and the collab members",
+        "include collab members not on the site"): "at" (the stream's start, unix s), "on" (true = a collab),
+        "with" (up to MAX_COLLAB_WITH: {"talent": a talent id = a person the bot follows} or {"name", "url"} for
+        anyone else). Done like /collab add (collabs.add): the stream's old collab row is taken out first
+        (collabs.unlink), then with "on" it becomes a confirmed hand-made collab whose followed members' streams
+        that overlap it are linked too, everyone else a tag with their link. Discord's boards show it too."""
+        from . import collabs
+        at, on, raw = data.get("at"), data.get("on"), data.get("with", [])
+        if isinstance(at, bool) or not isinstance(at, int) or not 1577836800 <= at <= 4102444800 \
+                or not isinstance(on, bool) or not isinstance(raw, list) or len(raw) > MAX_COLLAB_WITH:
+            raise Refused("not understood")
+        known = {p["id"]: p for p in self.store.everyone()}
+        partners: List[Dict[str, Any]] = []
+        for w in raw:
+            if not isinstance(w, dict):
+                raise Refused("not understood")
+            tid = w.get("talent")
+            if tid is not None:
+                if not isinstance(tid, str) or not tid.isdigit() or int(tid) not in known:
+                    raise Refused("that talent is no longer followed")
+                if int(tid) != person["id"]:
+                    partners.append({"kind": "person", "key": int(tid), "name": known[int(tid)]["name"]})
+                continue
+            name, url = _text(w.get("name"), NAME_MAX), w.get("url", "")
+            if not name or not isinstance(url, str) or (url and (not url.startswith("https://") or len(url) > PROMO_URL_MAX
+                                                                 or any(c.isspace() for c in url))):
+                raise Refused("not understood")
+            partners.append({"kind": "handle", "key": name.lower(), "name": name, "url": url})
+        if on and not partners:
+            raise Refused("name at least one person the stream is with")
+        old = self.store.collab_near(person["id"], at, MATCH_WINDOW)
+        if old is not None:
+            collabs.unlink(self.store, int(old["id"]))
+        if on:
+            collabs.add(self.store, person["id"], float(old["at"]) if old else float(at), partners,
+                        title=(old or {}).get("title") or "")
 
     async def _series_hide(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         """Hide or show one automatic playthrough ("g-" id) on the website (kv series.HIDDEN_KEY)."""

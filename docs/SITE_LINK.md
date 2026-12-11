@@ -243,3 +243,10 @@ stream's start as the website showed it, `games` up to 4 names, `[]` = automatic
 `MATCH_WINDOW`) carries `games`, `games_set` and `auto_games` (what the platform said); `game` = the first.
 A finished stream with named games counts for THOSE games' playthroughs (`series.playthroughs`). The Discord
 boards and go-live cards still show what the platform said.
+
+**Collabs from the website** (Sen 2026-12-11, "include collab members not on the site"): My streams sends
+`stream_collab` (`talent`, `at`, `on`, `with` up to 8: `{"talent": id}` or `{"name", "url"}`). The bot takes
+the stream's old collab row out (`collabs.unlink`) and with `on` marks it like `/collab add` (`collabs.add`):
+a followed talent whose stream overlaps it is linked, anyone else (or a talent with no stream then) is a tag.
+Every live / planned / finished stream in the push carries `collab` and `collab_with` (`_collab_with`; a tag
+with a followed person's name counts as that talent). The Discord boards show these collabs like the owner's.

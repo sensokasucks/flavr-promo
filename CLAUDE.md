@@ -84,6 +84,8 @@ Rules
   sent back as series "order" / "fixes"; the WEBSITE applies them) and `stream_games` (kv `series.STREAM_GAMES_KEY`,
   `sitelink._games_for` on live / planned / finished, `series.playthroughs` counts them); both like talent_update
   and in EMAIL_OPS. The match window (`sitelink.MATCH_WINDOW`) = vtuberhq-site `sitedata.STREAM_MATCH`.
+  `stream_collab` (same people) = `collabs.unlink` + `collabs.add`, so website collabs are ordinary hand-made
+  collabs (Discord boards too); the push's `collab_with` comes from `sitelink._collab_with`.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
