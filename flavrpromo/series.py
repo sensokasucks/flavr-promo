@@ -50,6 +50,20 @@ MAX_OWN = 10                    # series a talent can make (website sitedata.SER
 MAX_EPISODES = 60               # episodes a manual series holds / a push carries per series (sitedata.SERIES_MAX_EPISODES)
 PLAYLIST_MAX = 200              # playlist videos read (4 playlistItems pages); the push sends the first MAX_EPISODES
 HIDDEN_KEY = "site_series_hidden"     # kv {person id (str): [hidden playthrough ids]}; shared (store.SHARED_KEYS "site_")
+# the talent's own episode order / numbers / titles (Sen 2026-12-11, the website's edit series_episodes):
+# kv {"<person id>:<series id>": {"order": "date" | "list" | "", "fixes": [{url, n, title, skip}]}}; shared
+# ("site_"). Kept here and sent back with the series as they are: the WEBSITE applies them
+# (vtuberhq-site sitedata.arrange_episodes). Keyed by person too, because a playthrough's id is the game's.
+FIXES_KEY = "site_series_fixes"
+ORDERS = ("date", "list")       # = vtuberhq-site sitedata.SERIES_ORDERS ("" = the kind's default there)
+NUMBER_MAX = 9999               # the highest episode number a talent may type (sitedata.EPISODE_NUMBER_MAX)
+# the games a talent named for a stream themselves (Sen 2026-12-11, the website's edit stream_games):
+# kv {person id (str): [{"at": unix s (the stream's start as the website showed it), "games": [names]}]};
+# shared ("site_"). Read by sitelink._games_for (the push) and ``playthroughs``; entries older than
+# STREAM_GAMES_DAYS are dropped when a new one is saved.
+STREAM_GAMES_KEY = "site_stream_games"
+STREAM_GAMES_DAYS = 400         # longer than PLAYTHROUGH_DAYS, so a playthrough keeps the talent's games
+STREAM_GAMES_PER_PERSON = 200   # entries kept per person (the oldest go first)
 PLAYTHROUGH_MIN = 3             # a game streamed with a VOD on at least this many streams = a playthrough
 PLAYTHROUGH_DAYS = 365          # how far back playthroughs look (older VODs are often gone anyway)
 MAX_AUTO = 6                    # playthroughs per person in a push, most episodes first
@@ -110,13 +124,99 @@ def set_hidden(store: Store, person_id: int, sid: str, hide: bool) -> None:
     store.put(HIDDEN_KEY, got)
 
 
+# ── the talent's own episode order (website edit series_episodes) ──
+def fixes(store: Store) -> Dict[str, Dict[str, Any]]:
+    """kv FIXES_KEY: {"<person id>:<series id>": {"order", "fixes"}}."""
+    got = store.get(FIXES_KEY, {}) or {}
+    return got if isinstance(got, dict) else {}
+
+
+def set_fixes(store: Store, person_id: int, sid: str, order: str, items: List[Dict[str, Any]]) -> None:
+    """Keep (or with no order and no fixes, forget) one series' order + fixes, already checked by
+    sitelink.EditApplier._series_episodes."""
+    got = fixes(store)
+    key = f"{int(person_id)}:{sid}"
+    if order or items:
+        got[key] = {"order": order, "fixes": items}
+    else:
+        got.pop(key, None)
+    store.put(FIXES_KEY, got)
+
+
+def forget_fixes(store: Store, person_id: int, sid: str) -> None:
+    """A removed series' fixes go too (sitelink.EditApplier._series_remove)."""
+    set_fixes(store, person_id, sid, "", [])
+
+
+def clean_fix_list(raw: Any) -> Optional[List[Dict[str, Any]]]:
+    """A series_episodes edit's "fixes": [{url (https), n (0..NUMBER_MAX), title (<= EP_TITLE_MAX), skip}], at
+    most MAX_EPISODES, one per url. None when anything is off (the whole edit is refused)."""
+    if not isinstance(raw, list) or len(raw) > MAX_EPISODES:
+        return None
+    out, seen = [], set()
+    for f in raw:
+        if not isinstance(f, dict):
+            return None
+        url, n, title, skip = f.get("url"), f.get("n", 0), f.get("title", ""), f.get("skip", False)
+        if not isinstance(url, str) or not url.startswith("https://") or len(url) > URL_MAX or any(c.isspace() for c in url) \
+                or url in seen or isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= NUMBER_MAX \
+                or not isinstance(title, str) or not isinstance(skip, bool):
+            return None
+        title = " ".join(title.split())
+        if len(title) > EP_TITLE_MAX:
+            return None
+        seen.add(url)
+        if n or title or skip:
+            out.append({"url": url, "n": n, "title": title, "skip": skip})
+    return out
+
+
+# ── the games a talent named for a stream (website edit stream_games) ──
+def stream_games(store: Store) -> Dict[str, List[Dict[str, Any]]]:
+    """kv STREAM_GAMES_KEY: {person id (str): [{"at", "games"}]}."""
+    got = store.get(STREAM_GAMES_KEY, {}) or {}
+    return got if isinstance(got, dict) else {}
+
+
+def set_stream_games(store: Store, person_id: int, at: int, games: List[str], now: Optional[float] = None) -> None:
+    """Keep the games of the stream starting at ``at`` (an empty list = back to what the platforms said),
+    replacing an entry for the same time; old entries (STREAM_GAMES_DAYS) are dropped here."""
+    now = time.time() if now is None else now
+    got = stream_games(store)
+    rows = [r for r in got.get(str(person_id), []) if int(r.get("at", 0)) != int(at)
+            and int(r.get("at", 0)) >= now - STREAM_GAMES_DAYS * 86400]
+    if games:
+        rows.append({"at": int(at), "games": list(games)})
+    got[str(person_id)] = sorted(rows, key=lambda r: r["at"])[-STREAM_GAMES_PER_PERSON:]
+    store.put(STREAM_GAMES_KEY, got)
+
+
+def games_at(entries: List[Dict[str, Any]], at: float, window: float) -> List[str]:
+    """The games named for the stream nearest to ``at`` within ``window`` seconds ([] = none). The same
+    rule as vtuberhq-site sitedata.nearest_stream, seen from the stream's side."""
+    near = [r for r in entries if abs(float(r.get("at", 0)) - at) < window]
+    return list(min(near, key=lambda r: abs(float(r["at"]) - at))["games"]) if near else []
+
+
 def playthroughs(store: Store, now: float) -> Dict[int, List[Dict[str, Any]]]:
     """Every person's automatic playthroughs: {person id: [{id, kind "playthrough", title, game,
     episodes [{at, title, url, thumb}] oldest first, hidden}]}, most episodes first, at most MAX_AUTO.
-    One stream that played two games is an episode of both. ``thumb`` = the platform picture's link
-    (sitelink turns it into an automatic picture)."""
+    One stream that played two games is an episode of both. A stream whose games the talent named on the
+    website (STREAM_GAMES_KEY, Sen 2026-12-11) counts for THOSE games instead of what the platform said.
+    ``thumb`` = the platform picture's link (sitelink turns it into an automatic picture)."""
     from .games import NON_GAMES
+    from .sitelink import MATCH_WINDOW
     rows = store.playthrough_vods(now - PLAYTHROUGH_DAYS * 86400)
+    named = stream_games(store)
+    swapped, done = [], set()
+    for r in rows:
+        mine = games_at(named.get(str(r["person_id"]), []), float(r["started_at"]), MATCH_WINDOW)
+        if not mine:
+            swapped.append(r)
+        elif int(r["id"]) not in done:          # one row per named game, once per stream
+            done.add(int(r["id"]))
+            swapped += [dict(r, game=g) for g in mine]
+    rows = swapped
     by: Dict[tuple, Dict[str, Any]] = {}
     for r in rows:
         game = str(r["game"]).strip()

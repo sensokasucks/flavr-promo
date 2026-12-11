@@ -52,13 +52,13 @@ def test_long_playthrough_sends_its_newest_episodes_with_their_numbers(tmp_path)
     sv = talent(build_snapshot(s, tz="UTC", now=NOW, auto=auto))["series"][0]
     assert sv["count"] == series.MAX_EPISODES + 5 and len(sv["episodes"]) == series.MAX_EPISODES
     assert sv["episodes"][0]["n"] == 6 and sv["episodes"][-1]["n"] == series.MAX_EPISODES + 5
-    # pictures only for the newest few, so the picture fetching stays small
-    assert len(auto.wanted) == 12
+    # a picture for every episode sent (Sen 2026-12-11: the 13th showed only its number); fetched a few a round
+    assert len(auto.wanted) == series.MAX_EPISODES
     for key in list(auto.wanted):
         auto.save(key, b"jpg")
     snap = build_snapshot(s, tz="UTC", now=NOW, auto=auto)
     thumbs = [e["thumb"] for e in talent(snap)["series"][0]["episodes"] if e["thumb"]]
-    assert len(thumbs) == 12 and all(auto_in_use(snap)[n] == "thumb" for n in thumbs)   # sent to the website
+    assert len(thumbs) == series.MAX_EPISODES and all(auto_in_use(snap)[n] == "thumb" for n in thumbs)   # sent to the website
 
 
 def test_uploads_row_and_premieres():

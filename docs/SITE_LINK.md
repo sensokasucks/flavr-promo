@@ -229,3 +229,17 @@ The watcher (data half) reads a series' playlist after its next YouTube check, t
 then `playlistItems.list` (1 unit per 50 videos, at most 200). A playlist of another channel is refused
 with a note the talent sees on My series. Hand-linked YouTube videos get their titles once
 (`videos.list`, 1 unit per 50). Code: `flavrpromo/series.py`; rows in the `series` table.
+Every episode sent (up to 60 per series) asks for its picture; they are fetched a few a round (`AUTO_PER_ROUND`).
+
+**Episode order** (Sen 2026-12-11): the website's Episodes editor sends `series_episodes` (`talent`, `series`
+= a playthrough's `g-` id or one of their own `s-` ids, `order` `date` / `list` / `""`, `fixes` [{url, n,
+title, skip}]). The bot checks each field (`series.clean_fix_list`), keeps them in kv `site_series_fixes`
+(`<person id>:<series id>`) and sends them back on the series as `order` / `fixes`; the WEBSITE puts the
+episodes in that order (episodes are still sent in their natural order). A removed series forgets them.
+
+**Games of a stream** (Sen 2026-12-11): the website's My streams sends `stream_games` (`talent`, `at` = the
+stream's start as the website showed it, `games` up to 4 names, `[]` = automatic again), kept in kv
+`site_stream_games`. From the next push the planned, live and finished stream nearest to `at` (within 2 hours,
+`MATCH_WINDOW`) carries `games`, `games_set` and `auto_games` (what the platform said); `game` = the first.
+A finished stream with named games counts for THOSE games' playthroughs (`series.playthroughs`). The Discord
+boards and go-live cards still show what the platform said.
