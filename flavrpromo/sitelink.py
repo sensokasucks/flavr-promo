@@ -62,7 +62,7 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
                                (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture, scheme)
-  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs),
+  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
   promo_hide                   the owner or Manage Server in a server that follows them
@@ -197,6 +197,13 @@ COMMUNITY_MAX = 100          # community streams in one push (the website keeps 
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
 LINK_LABEL_MAX, MAX_LINKS = 30, 12   # the talent's own links (website sitedata.LINK_LABEL_MAX / MAX_LINKS)
 X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
+# the website's Fact file (feature "facts", Sen 2026-12-12; ``EditApplier._facts``): its keys and their limits in
+# letters. Must stay the same as vtuberhq-site sitedata.FACT_LIMITS / FACT_KEYS (docs/SYNC.md "facts").
+FACT_LIMITS = {"debut": 10, "birthday": 5, "fan_name": 40, "hashtag": 40, "mark": 16,
+               "art_by": 60, "art_url": PROMO_URL_MAX, "rig_by": 60, "rig_url": PROMO_URL_MAX}
+DEBUT_RE = re.compile(r"^(19[89]\d|20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+BIRTHDAY_RE = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
+HASHTAG_RE = re.compile(r"^[^\W]{1,40}$")         # letters, digits and _ in any script (the website's rule)
 MATCH_WINDOW = 2 * 3600      # a planned time this close to a real start (or a collab row) is the same stream
 # a picture the website made: 32 hex digits + ".webp" (vtuberhq-site sitedata.PICTURE_NAME_RE)
 PICTURE_NAME_RE = re.compile(r"^[0-9a-f]{32}\.webp$")
@@ -287,6 +294,15 @@ def channel_url(acc: Dict[str, Any]) -> str:
             return f"https://www.youtube.com/channel/{pid}"
         return f"https://www.youtube.com/@{handle}"
     return ""
+
+
+def _json_dict(text: Any) -> Dict[str, Any]:
+    """A JSON object column (people.facts), or {} when empty or not readable."""
+    try:
+        value = json.loads(text or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _json_list(text: Any) -> List[Any]:
@@ -698,6 +714,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "groups": keys, "tagline": p.get("tagline") or "", "bio": p.get("bio") or "",
                         "x_handle": p.get("x_handle") or "", "x_feed": bool(p.get("x_feed", 1)),
                         "main_platform": p.get("main_platform") or "", "links": _json_list(p.get("links")),
+                        # the website's Fact file as it sent it ({} before the first save; FACT_LIMITS)
+                        "facts": _json_dict(p.get("facts")),
                         "channels": channels, **f, "promos": promos,
                         "picture": p.get("picture") or "", "banner": p.get("banner") or "",
                         "schedule_picture": p.get("schedule_pic") or "",
@@ -965,7 +983,10 @@ class EditApplier:
             links = self._links(data["links"])
         if "signoffs" in data:
             lines = self._signoffs(data["signoffs"])
+        facts = self._facts(data["facts"]) if "facts" in data else None     # the Fact file (FACT_LIMITS)
         self.store.set_profile(person["id"], tagline=tagline, bio=bio)
+        if facts is not None:
+            self.store.set_facts(person["id"], facts)
         if handle is not None:
             self.store.set_x(person["id"], handle)
         if "x_feed" in data:
@@ -1247,6 +1268,36 @@ class EditApplier:
                     or any(c in url for c in " \"'<>\\`")):
                 raise Refused("a link has to start with https://")
             out.append({"label": _text(item.get("label") or "", LINK_LABEL_MAX) or "", "url": url})
+        return out
+
+    @staticmethod
+    def _facts(raw: Any) -> Dict[str, str]:
+        """The website's Fact file: a dict with exactly the FACT_LIMITS keys, each a string within its limit; days
+        real days, the hashtag one word, the credit links https. Anything else is Refused, so nothing half-saves."""
+        if not isinstance(raw, dict) or set(raw) != set(FACT_LIMITS):
+            raise Refused("not understood")
+        out = {}
+        for key, limit in FACT_LIMITS.items():
+            value = raw[key]
+            if not isinstance(value, str) or len(value) > limit or any(c in value for c in "\r\n\t"):
+                raise Refused("not understood")
+            out[key] = value.strip()
+        for key, pattern in (("debut", DEBUT_RE), ("birthday", BIRTHDAY_RE)):
+            day = out[key]
+            if day:
+                full = day if len(day) == 10 else "2000-" + day          # 2000 had a Feb 29
+                try:
+                    date.fromisoformat(full)
+                except ValueError:
+                    raise Refused("that day isn't on the calendar") from None
+                if not pattern.match(day):
+                    raise Refused("not understood")
+        if out["hashtag"] and not HASHTAG_RE.match(out["hashtag"]):
+            raise Refused("a hashtag is one word")
+        for key in ("art_url", "rig_url"):
+            url = out[key]
+            if url and (not url.lower().startswith("https://") or any(c in url for c in " \"'<>\\`")):
+                raise Refused("a link has to start with https://")
         return out
 
     @staticmethod

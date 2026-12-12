@@ -91,6 +91,8 @@ Rules
   channels carry "id" + "typed") = `EditApplier._talent_channels` + `Store.set_accounts` (one transaction), the same
   rules as /friend edit + /friend drop; a manager only while one server follows them (`_may_change_channels`, like
   `bot.SHARED_FACTS`). In EMAIL_OPS.
+  Fact file (Sen 2026-12-12, website feature "facts"): talent_update "facts" = the whole dict, checked by
+  `EditApplier._facts` (`sitelink.FACT_LIMITS` = vtuberhq-site `sitedata.FACT_LIMITS`), kept in people.facts, pushed back.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the

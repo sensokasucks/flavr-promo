@@ -435,6 +435,10 @@ ADDED_COLUMNS = (
     ("people", "banner", "TEXT NOT NULL DEFAULT ''"),
     ("people", "schedule_pic", "TEXT NOT NULL DEFAULT ''"),
     ("people", "schedule_until", "INTEGER NOT NULL DEFAULT 0"),
+    # the website's Fact file (vtuberhq-site feature "facts", Sen 2026-12-12): the talent's debut day, birthday,
+    # fan name, hashtag, fan mark and model credits as one JSON object (sitelink.FACT_LIMITS, checked by
+    # sitelink.EditApplier._facts), edited on the website's My page and pushed back as talent "facts"
+    ("people", "facts", "TEXT NOT NULL DEFAULT '{}'"),
 )
 
 
@@ -1422,6 +1426,12 @@ class Store:
         """people.links: the talent's own links [{"label", "url"}] (website My page, sitelink.py checks them)."""
         with self._lock:
             self._db.execute("UPDATE people SET links=? WHERE id=?", (json.dumps(links), person_id))
+            self._db.commit()
+
+    def set_facts(self, person_id: int, facts: Dict[str, str]) -> None:
+        """people.facts: the website's Fact file, the whole dict (website My page; sitelink.py checks it)."""
+        with self._lock:
+            self._db.execute("UPDATE people SET facts=? WHERE id=?", (json.dumps(facts, ensure_ascii=False), person_id))
             self._db.commit()
 
     def set_x_feed(self, person_id: int, on: bool) -> None:
