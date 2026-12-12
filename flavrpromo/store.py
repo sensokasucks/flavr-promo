@@ -131,7 +131,7 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 # The current server (see "WHICH SERVER A CALL MEANS" above): a Discord server id, 0 = home. A context
 # variable, so each slash command and each background task has its own and they can't mix.
@@ -894,6 +894,50 @@ class Store:
             self._db.execute("UPDATE people SET main_platform='' WHERE id=? AND main_platform=?", (person_id, platform))
             self._db.commit()
             return cur.rowcount > 0
+
+    def set_accounts(self, person_id: int, changed: List[Tuple[int, str]], added: List[Tuple[str, str]],
+                     removed: List[int], main: Optional[str] = None) -> bool:
+        """The website's Stream channels editor (vtuberhq-site edit ``talent_channels``, sitelink.EditApplier
+        ._talent_channels): every change to one person's channels in ONE transaction, so a refused handle
+        changes nothing. ``changed``: (accounts.id, new handle) of their own rows, looked up again by the
+        watcher like /friend edit (``change_account``); ``added``: (platform, handle); ``removed``: accounts
+        ids, like /friend drop (``remove_account``). Upcoming streams of a platform that lost or changed a
+        channel go (the watcher finds them again from what is left). ``main``: None = leave main_platform,
+        "" = automatic, else a platform; a main platform with no channel left falls back to "".
+        False (nothing saved) when a handle already belongs to someone else (index accounts_handle)."""
+        now = time.time()
+        with self._lock:
+            mine = {int(r["id"]): r["platform"] for r in
+                    self._db.execute("SELECT id, platform FROM accounts WHERE person_id=?", (person_id,))}
+            touched = set()
+            try:
+                # removals first, so a handle moved from one row to another doesn't hit the unique index
+                for aid in removed:
+                    if aid in mine:
+                        self._db.execute("DELETE FROM accounts WHERE id=? AND person_id=?", (aid, person_id))
+                        touched.add(mine[aid])
+                for aid, handle in changed:
+                    if aid in mine:
+                        self._db.execute("UPDATE accounts SET handle=?, platform_id='', display='', avatar='' "
+                                         "WHERE id=? AND person_id=?", (handle, aid, person_id))
+                        touched.add(mine[aid])
+                for platform, handle in added:
+                    self._db.execute("INSERT INTO accounts(person_id, platform, handle) VALUES(?,?,?)",
+                                     (person_id, platform, handle))
+                for platform in touched:
+                    self._db.execute("DELETE FROM scheduled WHERE person_id=? AND platform=? AND at>?",
+                                     (person_id, platform, now))
+                if main is not None:
+                    self._db.execute("UPDATE people SET main_platform=? WHERE id=?", (main, person_id))
+                left = {r[0] for r in self._db.execute("SELECT platform FROM accounts WHERE person_id=?", (person_id,))}
+                row = self._db.execute("SELECT main_platform FROM people WHERE id=?", (person_id,)).fetchone()
+                if row and row[0] and row[0] not in left:
+                    self._db.execute("UPDATE people SET main_platform='' WHERE id=?", (person_id,))
+                self._db.commit()
+            except sqlite3.IntegrityError:
+                self._db.rollback()
+                return False
+            return True
 
     def set_account_info(self, account_id: int, platform_id: str = "", display: str = "", avatar: str = "") -> None:
         with self._lock:

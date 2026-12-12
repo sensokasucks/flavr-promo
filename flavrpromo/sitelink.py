@@ -35,7 +35,9 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            ends, days (list of dates), label, hosts_ok, hidden.
   talent page facts (2026-12-03, the website's public talent and group pages; ``_facts``):
            x_handle, x_feed (people.x_feed), main_platform, links (people.links: the talent's own links,
-           any https site), channels (their Twitch / YouTube / Kick accounts as links), signoffs (signoffs
+           any https site), channels (their Twitch / YouTube / Kick accounts as links; since 2026-12-12 each
+           also "id" = accounts.id and "typed" = the handle as typed, for the website's Stream channels
+           editor, edit talent_channels), signoffs (signoffs
            table: [{line, emoji}]), games (most-streamed in the last GAMES_DAYS days), live (the open
            stream or null), streams (planned: platform schedules + /friend schedule weekly times for
            the next AHEAD_DAYS days, collab = a confirmed collab), past (finished in the last
@@ -162,7 +164,7 @@ EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id
 # Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
 EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture",
              "series_add", "series_update", "series_remove", "series_hide", "series_episodes", "stream_games",
-             "stream_collab")
+             "stream_collab", "talent_channels")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -188,6 +190,8 @@ MAX_SERIES = 16              # series per talent in one push (playthroughs + the
 # a playlist showed only its number); AUTO_PER_ROUND still keeps the fetching to a few pictures a round
 EP_THUMBS = 60               # = series.MAX_EPISODES
 GAMES_PER_STREAM = 4         # games one stream may name on the website (vtuberhq-site sitedata.GAMES_PER_STREAM)
+MAX_CHANNELS = 9             # channels one talent may have (website sitedata.MAX_CHANNELS, edit talent_channels)
+CHANNEL_HANDLE_MAX = 100     # one channel as typed (website dashboard.HANDLE_MAX, the same as TALENT_HANDLE_MAX)
 MAX_COLLAB_WITH = 8          # people one stream's collab names (website sitedata.MAX_COLLAB_WITH, edit stream_collab)
 COMMUNITY_MAX = 100          # community streams in one push (the website keeps sitedata.COMMUNITY_MAX 100)
 TITLE_LEN, GAME_LEN = 140, 80   # the website's stream title / game name limits
@@ -684,7 +688,11 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
         promos = [_promo(r) for r in merch_by.get(int(p["id"]), [])]
         f = {"stats": None, "partners": [], **(facts.get(int(p["id"])) or {"live": None, "streams": [], "past": [],
                                                                          "games": [], "signoffs": []})}
-        channels = [{"platform": a["platform"], "handle": a.get("display") or a["handle"], "url": channel_url(a)}
+        # "handle" is what pages show (the channel's own name once the watcher found it); "id" and "typed"
+        # (the handle as typed, which the watcher looks up) are for the website's Stream channels editor
+        # (edit talent_channels, ``EditApplier._talent_channels``)
+        channels = [{"platform": a["platform"], "handle": a.get("display") or a["handle"], "url": channel_url(a),
+                     "id": str(a["id"]), "typed": a["handle"]}
                     for a in p.get("accounts") or [] if channel_url(a)]
         talents.append({"id": str(p["id"]), "name": p["name"], "discord_id": p.get("discord_user") or "",
                         "groups": keys, "tagline": p.get("tagline") or "", "bio": p.get("bio") or "",
@@ -768,10 +776,12 @@ class EditApplier:
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
                     "talent_picture", "talent_link", "talent_email_link",
                     "series_add", "series_update", "series_remove", "series_hide", "series_episodes",
-                    "stream_games", "stream_collab"):
+                    "stream_games", "stream_collab", "talent_channels"):
             person = self._person(data.get("talent"))
             await self._may_change_talent(person, uid,
                                           manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
+            if op == "talent_channels":
+                self._may_change_channels(person, uid)
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -791,6 +801,17 @@ class EditApplier:
         servers = [int(f["server_id"]) for f in self.store.followers(person["id"])]
         if not await self._manages_any(uid, servers):
             raise Refused("not allowed (Manage Server is needed in one of their servers)")
+
+    def _may_change_channels(self, person: Dict[str, Any], uid: int) -> None:
+        """talent_channels, after ``_may_change_talent``: the talent themselves and the owner always; a manager
+        only while just one server follows them. The same rule as Discord's /friend edit and /friend drop
+        (bot.SHARED_FACTS in ``PromoBot.gate``): a streamer several servers follow has ONE set of channels, so
+        one server's manager mustn't change them for everyone. (Email sign-ins never reach here: their own
+        talent's edits are checked in ``apply``.)"""
+        if uid == self.owner_id or (person.get("discord_user") and person["discord_user"] == str(uid)):
+            return
+        if len(self.store.followers(person["id"])) > 1:
+            raise Refused("they're followed by another server too, so only they or the bot's owner can change their channels")
 
     def _person(self, tid: Any) -> Dict[str, Any]:
         if not isinstance(tid, str) or not tid.isdigit():
@@ -1059,6 +1080,57 @@ class EditApplier:
             if name.lower() not in {x.lower() for x in games}:
                 games.append(name)
         series.set_stream_games(self.store, person["id"], at, games)
+
+    async def _talent_channels(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """The website's Stream channels editor on My page (Sen 2026-12-12: "there's no way for talents to edit
+        their stream channels"): "channels" = the WHOLE list they want, each {"id": an accounts.id of theirs
+        as pushed, or "" for a new one, "platform", "handle" as typed}, up to MAX_CHANNELS, at least one; and
+        optionally "main" ("" = automatic, or a platform they keep a channel on). Works like /friend edit
+        (a changed handle is looked up again by the watcher) and /friend drop (a channel left out is no longer
+        followed; past streams stay). A row without an id that matches one of their channels keeps it (a second
+        save before the next push). Every row is checked before anything is saved (Store.set_accounts is one
+        transaction); a channel someone else on the list has refuses the whole edit."""
+        from .store import PLATFORMS        # here: the platform list lives with the accounts table
+        raw, main = data.get("channels"), data.get("main")
+        if not isinstance(raw, list) or len(raw) > MAX_CHANNELS or (main is not None and main not in ("",) + PLATFORMS):
+            raise Refused("not understood")
+        rows: List[Dict[str, Any]] = []
+        for r in raw:
+            if not isinstance(r, dict) or r.get("platform") not in PLATFORMS or not isinstance(r.get("id", ""), str):
+                raise Refused("not understood")
+            handle = _text(r.get("handle"), CHANNEL_HANDLE_MAX)
+            if not handle:
+                raise Refused("a channel can't be empty")
+            if any(x["platform"] == r["platform"] and x["handle"].lower() == handle.lower() for x in rows):
+                continue                    # the same channel typed twice: once is enough
+            rows.append({"id": r.get("id", ""), "platform": r["platform"], "handle": handle})
+        if not rows:
+            raise Refused("keep at least one channel (to stop following someone, a manager uses /friend remove)")
+        accounts = {str(a["id"]): a for a in person.get("accounts") or []}
+        claimed: set = set()
+        changed: List[tuple] = []
+        added: List[tuple] = []
+        for r in rows:
+            a = accounts.get(r["id"]) if r["id"] else None
+            if a is None or a["platform"] != r["platform"] or str(a["id"]) in claimed:
+                # new, from another platform, or no id: one of their channels with this handle keeps it
+                a = next((x for x in accounts.values() if str(x["id"]) not in claimed and x["platform"] == r["platform"]
+                          and x["handle"].lower() == r["handle"].lower()), None)
+                if a is None:
+                    added.append((r["platform"], r["handle"]))
+                    continue
+            claimed.add(str(a["id"]))
+            if a["handle"] != r["handle"]:
+                changed.append((int(a["id"]), r["handle"]))
+        removed = [int(a["id"]) for k, a in accounts.items() if k not in claimed]
+        for platform, handle in added + [(accounts[str(i)]["platform"], h) for i, h in changed]:
+            owner = self.store.account_owner(platform, handle)
+            if owner is not None and owner != person["id"]:
+                raise Refused(f"{platform} {handle} already belongs to someone else on the list")
+        if main and not any(r["platform"] == main for r in rows):
+            raise Refused("the main platform needs one of their channels on it")
+        if not self.store.set_accounts(person["id"], changed, added, removed, main):
+            raise Refused("one of those channels already belongs to someone else on the list")
 
     async def _stream_collab(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         """The website's My streams (Sen 2026-12-11: "let them mark collab streams ... and the collab members",
