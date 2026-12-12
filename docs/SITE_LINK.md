@@ -38,7 +38,8 @@ Each group in the push says its `kind`: `friends` / `community` for the built-in
 everything else (`sitelink.group_kind`). Anyone the bot follows only in lists shows under Independent on
 the website (and still on the Friends page); following them in a real group moves them out. Nothing to set
 here. The website's Add a talent can pick **Independent (no group)** (`talent_add` with group
-`independent`): they are followed in the home server's Friends, only by you or Manage Server at home.
+`independent`): they are followed in the home server's Friends, only by you or Manage Server at home. Someone already
+followed here (in FlaVR, say) is moved into Friends; the website's **Make Independent** button does that.
 
 **Community streams (2026-12-03):** the community calendar's streams (`/community schedule`, the
 message menu) go to the website's **Community** group page only for people who said yes:
