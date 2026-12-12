@@ -664,6 +664,15 @@ async def test_talent_add_from_the_website_admin_page():
     assert "not allowed" in await refused(edit(MANAGER, **solo))
     await a.apply(edit(OWNER, **solo))
     assert s.person("Sola")["grp"] == "friends"
+    # Sen 2026-12-12: someone already followed in FlaVR made Independent is MOVED to Friends, whether the
+    # name typed matches the list's or not (Nova was added to FlaVR above), keeping their own name
+    await a.apply(edit(OWNER, group="independent", name="Nova Again", platform="twitch", handle="novanight"))
+    assert s.person("Nova")["grp"] == "friends" and s.person("Nova Again") is None
+    await a.apply(edit(OWNER, group="independent", name="Lumi", platform="youtube", handle="@lumi"))
+    assert s.person("Lumi")["grp"] == "friends"
+    pushed = {t["name"]: t["groups"] for t in build_snapshot(s)["talents"]}
+    assert pushed["Lumi"] == ["friends"]                    # only in a list now: Independent on the website
+    assert pushed["Nova"] == ["friends", "main-0002"]       # Art Pals' own group stays (not Independent there)
 
 
 def test_snapshot_says_which_groups_are_lists():

@@ -857,11 +857,15 @@ class EditApplier:
         list means that person is followed there under their own name; a name another server follows
         without that channel is refused unless the owner asked (a different streamer with the same name,
         or a new channel only the owner should add). The watcher checks the new channel on its next round;
-        the talent reaches the website with the next push."""
+        the talent reaches the website with the next push.
+        Group INDEPENDENT_KEY ("Independent (no group)") = the home server's Friends; someone the home server
+        already follows (by that channel or that name) is MOVED there, out of FlaVR or any other group of
+        the home server, never refused (Sen 2026-12-12)."""
         from .store import PLATFORMS        # here: the platform list lives with the accounts table
         gm = GroupMap(self.store)
         found = gm.by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
-        if found is None and data.get("group") == INDEPENDENT_KEY and self.store.server:
+        solo = found is None and data.get("group") == INDEPENDENT_KEY
+        if solo and self.store.server:
             # "Independent (no group)" on the website (no group of ours has that website key): followed
             # in the home server's Friends list, which the website shows under Independent
             found = (int(self.store.server), INDEPENDENT_GROUP)
@@ -880,6 +884,14 @@ class EditApplier:
         with self.store.as_server(sid):
             if has is not None and (known is None or known["id"] != has):
                 other = next((p for p in self.store.everyone() if p["id"] == has), None)
+                if solo and other is not None:
+                    # "Independent (no group)" for a channel already on the list (Sen 2026-12-12: Himawari,
+                    # followed in FlaVR, stayed FlaVR on the website): the person who has it is moved into
+                    # the home server's Friends under their own name (follow() changes the group when this
+                    # server already follows them), so the website shows them under Independent. Their
+                    # follows in other servers stay; a real group there still keeps them out of Independent.
+                    self.store.follow(has, key, added_by=f"website:{uid}")
+                    return
                 if other is None or self.store.person_by_id(has) is not None:
                     raise Refused(f"{platform} {handle} is already on the list" + (f" as {other['name']}" if other else ""))
                 self.store.follow(has, key, added_by=f"website:{uid}")

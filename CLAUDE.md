@@ -64,7 +64,8 @@ Rules
   `sitelink.EditApplier._talent_add` with the same rules as bot.py `friend_add`; keep the two in step.
   Independent (Sen 2026-12-10): each pushed group carries "kind" (`sitelink.group_kind`: built-in Friends /
   Community are lists); the website shows people only in lists under "Independent". `talent_add` with group
-  `independent` (`sitelink.INDEPENDENT_KEY`) follows them in the home server's Friends.
+  `independent` (`sitelink.INDEPENDENT_KEY`) follows them in the home server's Friends, and MOVES someone home
+  already follows (by that channel or name) there from FlaVR or any home group (Sen 2026-12-12).
   Community streams on the website (2026-12-03): only people in kv "promo.public" (their own yes,
   `/community website` or the website's "community_public" edit, which only the talent themselves may
   make); the push never carries a poster's Discord name or id (`sitelink._community`).
