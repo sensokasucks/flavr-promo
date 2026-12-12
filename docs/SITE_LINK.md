@@ -250,3 +250,14 @@ the stream's old collab row out (`collabs.unlink`) and with `on` marks it like `
 a followed talent whose stream overlaps it is linked, anyone else (or a talent with no stream then) is a tag.
 Every live / planned / finished stream in the push carries `collab` and `collab_with` (`_collab_with`; a tag
 with a followed person's name counts as that talent). The Discord boards show these collabs like the owner's.
+
+**Stream channels from the website** (Sen 2026-12-12, "there's no way for talents to edit their stream
+channels"): each pushed channel also carries `id` (accounts.id) and `typed` (the handle as typed; `handle`
+stays the name pages show). My page's Stream channels editor sends `talent_channels` (`talent`, `channels` =
+the WHOLE list, up to 9, at least one: `{"id": a pushed id or "", "platform", "handle"}`, and optionally
+`main`: `""` = automatic or a platform they keep a channel on). `EditApplier._talent_channels` works like
+`/friend edit` (a changed handle is looked up again) and `/friend drop` (a channel left out is no longer
+followed, its upcoming streams go, past ones stay); a row without an id that matches one of their channels
+keeps it. `Store.set_accounts` saves it all in one transaction, so a channel someone else has refuses the
+whole edit. Who: the talent (Discord or their email sign-in), the owner, or a manager of their server, but a
+manager only while ONE server follows them (the same rule as `bot.SHARED_FACTS`).
