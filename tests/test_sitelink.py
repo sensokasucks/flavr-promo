@@ -723,3 +723,26 @@ async def test_old_game_rows_get_covers_and_the_admin_can_ask_again():
     s.put("game_info.gauntlet", {"name": "Gauntlet", "v": 3, "at": 9e12})      # IGDB had no cover for it
     await link._game_lookups(snap)
     assert fake.asked == [("Gauntlet", True)] and s.get(sitelink.RECHECK_KEY) is None    # done
+
+
+async def test_fact_file_from_the_website():
+    # vtuberhq-site feature "facts" (Sen 2026-12-12): the whole Fact file in a talent_update, checked field by
+    # field (sitelink.FACT_LIMITS = the website's sitedata.FACT_LIMITS), kept in people.facts and pushed back
+    from flavrpromo.sitelink import FACT_LIMITS
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    blank = {k: "" for k in FACT_LIMITS}
+    assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"] == {}
+    good = dict(blank, debut="2024-03-01", birthday="02-29", fan_name="Moonbeams", hashtag="ムーン_1", mark="🌙",
+                art_url="https://art.example/ink")
+    await a.apply({"id": 1, "op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "facts": good}})
+    assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"] == good
+    for bad in (dict(good, debut="2024-02-30"), dict(good, birthday="13-01"), dict(good, hashtag="two words"),
+                dict(good, art_url="http://plain.example"), dict(good, fan_name="x" * 41), {"debut": ""},
+                dict(good, extra="no"), "nonsense"):
+        try:
+            await a.apply({"id": 2, "op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "facts": bad}})
+            raise AssertionError(bad)
+        except Refused:
+            pass
+    assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"] == good

@@ -208,6 +208,14 @@ carries `stats` (the last 30 days: streams, minutes, longest stream in minutes, 
 `null` when they didn't stream) and `partners` (people they had confirmed collabs with in the last 90 days,
 `[{"id", "times"}]`, most often first). Fields: vtuberhq-site docs/SYNC.md.
 
+## The Fact file (Sen 2026-12-12)
+
+The website's My page has a **Fact file** (website feature `facts`): debut day, birthday (no year), fan name, main
+hashtag, fan mark emoji, and who drew and rigged the model. It comes home as a `talent_update` with `facts` (the
+whole dict); `EditApplier._facts` checks every field again (`sitelink.FACT_LIMITS`, the same as the website's
+`sitedata.FACT_LIMITS`) and keeps it as JSON in `people.facts`; the push sends it back as talent `facts` ({} until
+the first save). Nothing in Discord uses it yet. Same people as any `talent_update` (and the talent's email sign-in).
+
 ## Uploads, series and premieres (Sen 2026-12-10)
 
 For the website's feature `videos` (vtuberhq-site docs/SYNC.md "Uploads and series"), each talent also
