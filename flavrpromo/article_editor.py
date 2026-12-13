@@ -59,7 +59,11 @@ as their theme, flavrpromo/tall_page.py). Board-look pictures keep the board's c
 pictures sit in Save blocks like the day pictures (X can't fetch pictures from the home network).
 
 Drafts live in kv article_draft.<group>.<which> (which: week / weekend for the reviews, week0 /
-week-1 / week1 for this / last / next week) until "Start over". A draft has the same fields as a
+week-1 / week1 for this / last / next week) until "Start over" or until the calendar moves on: a draft
+remembers which week it was made for (p["week_of"], ``week_mark``) and, because the pictures are always
+drawn from the week that "Last week" (or "This week" ...) means TODAY, a draft of an earlier week is
+replaced by a fresh one the next time it is opened (``roll_over``; owner 2026-12-13: the opener card
+said "Nov 22 – 28" and the cover "Dec 6 – 12" in an article made the same minute). A draft has the same fields as a
 pending review on the picker page (host, facts, notes, candidates, picks, ai, opener_kind, desk_kind),
 so host_picker's card drawing and KoboldCpp writing work on it unchanged, plus sections, pics,
 texts, heading and pose. No password, like the rest of port 3871 (home network only).
@@ -74,13 +78,14 @@ import random
 import re
 import time
 import zlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 from aiohttp import web
 
 from . import groups, host_cards, host_picker, hosts, kobold, recipes, schemes, tall
+from .calendar import review_range
 from .render import COVER_H, COVER_W, clock
 from .settings_page import _e, frame
 from .web import article_html, article_query, build_article, get_week
@@ -99,6 +104,10 @@ SLOTS = {"intro": ("opener", "note", "reply"), "outro": ("desk_highlight", "desk
 # ("pic:<kind>", hosts.KINDS; the prefix keeps the desk card apart from the plain desk picture)
 CARD_PICS = {"opener": "Opener card", "desk": "Desk card", "none": "No picture"}
 MAX_TEXT = 3000             # characters in one of the owner's own text sections
+# what a fresh draft takes over from the earlier week's draft it replaces (``roll_over``): the host and
+# the Look card's choices, nothing that was written or built from that week's streams
+KEEP_LOOK = ("host", "scheme", "day_look", "day_layout", "day_style", "day_seams", "day_stream_look", "cover_look",
+             "cover_figure", "opener_kind", "desk_kind", "pose", "pics", "pins", "figs")
 
 
 def draft_key(group: str, which: str) -> str:
@@ -111,6 +120,70 @@ def _which(which: str) -> Tuple[str, str, str, int]:
 
 def _slots_of(sec: str, p: Dict[str, Any]) -> List[str]:
     return [s for s in (p.get("candidates") or {}) if any(s.startswith(x) for x in SLOTS[sec])]
+
+
+def week_mark(poster: Any, p: Dict[str, Any]) -> str:
+    """"2026-12-06": the first day of the week (or review) that draft ``p``'s article means RIGHT NOW
+    (poster.clock): last week's Sunday for "Last week", the newest Monday / Friday for the reviews. The
+    same start ``get_week`` builds, without building it. Kept in the draft as p["week_of"]; when the two
+    differ the calendar has moved on since the draft was made (``is_stale``)."""
+    label, off = p.get("label") or "", int(p.get("off") or 0)
+    start = review_range(label, poster.clock(), poster.tz)[0] if label else poster.week_of(off)
+    return f"{start:%Y-%m-%d}"
+
+
+def is_stale(poster: Any, p: Dict[str, Any]) -> bool:
+    """True when draft ``p`` was made for an earlier week than its article shows now. Its lines, numbers
+    and calendar sections are that old week's while every picture would be drawn from the new one, so it
+    must not be edited further: the editor's POST and the tall builder (flavrpromo/tall_page.py) send
+    such a draft back to the editor page, which replaces it (``roll_over``). A draft from before
+    p["week_of"] existed is settled there too (False here)."""
+    return bool(p.get("week_of")) and p["week_of"] != week_mark(poster, p)
+
+
+async def roll_over(poster: Any, p: Dict[str, Any]) -> Tuple[Dict[str, Any], str]:
+    """Draft ``p`` if it is for the week its article shows now, else a fresh draft for that week with the
+    same host and Look choices (``KEEP_LOOK``) and a note for the page saying so. The old week's text
+    sections, tall pictures, picked lines and order go: they were about other streams. A draft without
+    p["week_of"] (made before 2026-12-13) is told apart by the date range in its facts.
+    Called by ``current`` (every way a draft is opened); the caller saves what comes back."""
+    mark = week_mark(poster, p)
+    if p.get("week_of") == mark:
+        return p, ""
+    was = str((p.get("facts") or {}).get("range") or "")
+    if not p.get("week_of"):
+        week, _ = await _article(poster, p)
+        if was in ("", week.range_text):            # an older draft of this same week: just mark it
+            p["week_of"] = mark
+            return p, ""
+    fresh = await new_draft(poster, p["group"], p["which"], str(p.get("host") or ""))
+    for k in KEEP_LOOK:
+        if k in p:
+            fresh[k] = p[k]
+    return fresh, (f"The draft that was here was for {was or 'an earlier week'}. This is a fresh one for "
+                   f"{fresh['facts']['range']}, with the same host and look.")
+
+
+async def current(poster: Any, group: str, which: str, make: bool = True) -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """(kv key, draft, note) of a group's article: the saved draft, rolled over to the week it shows now
+    (``roll_over``) and saved again when that changed it; a new one when there is none (``make`` False:
+    None instead). The one way to open a draft by group + article: the editor page and the Tall pictures
+    page (flavrpromo/tall_page.py) both use it, so neither works on an earlier week's draft."""
+    dkey = draft_key(group, which)
+    async with host_picker.draft_lock(dkey):
+        p = poster.store.get(dkey)
+        if not p and not make:
+            return dkey, None, ""
+        note = ""
+        if not p:
+            p = await new_draft(poster, group, which)
+            poster.store.put(dkey, p)
+        else:
+            mark = p.get("week_of")
+            p, note = await roll_over(poster, p)
+            if note or p.get("week_of") != mark:
+                poster.store.put(dkey, p)
+        return dkey, migrate(p), note
 
 
 async def _article(poster: Any, p: Dict[str, Any]) -> Tuple[Any, Dict[str, Any]]:
@@ -132,6 +205,28 @@ def _host_lines(p: Dict[str, Any], shuffle: bool = False, only: Tuple[str, ...] 
         (p.get("picks") or {}).pop(slot, None)
 
 
+def _new_numbers(p: Dict[str, Any], facts: Dict[str, Any]) -> bool:
+    """"Regen every calendar section" found these ``facts`` for the week: put them in the draft and, when
+    they differ from the draft's (a stream ended, hours were filled in), give the host sections lines with
+    the new numbers; else the opener would still say the old count next to the new calendar. The owner's
+    own typed lines stay picked; template and ✨ lines are written anew (✨ lines carried the old numbers
+    too). True when the lines changed. Called by the POST handler's regen_all."""
+    old, p["facts"], p["notes"] = p.get("facts"), facts, hosts.notes(facts)
+    if facts == old:
+        return False
+    cands, picks = p.get("candidates") or {}, p.get("picks") or {}
+    typed = {s: v for s, v in picks.items() if v and not s.startswith("day") and v not in (cands.get(s) or [])}
+    for slot in [s for s in cands if not s.startswith("day")]:     # also the slots of notes that are gone now
+        cands.pop(slot)
+        picks.pop(slot, None)
+    p["candidates"], p["picks"] = cands, picks
+    _host_lines(p)
+    picks.update({s: v for s, v in typed.items() if s in cands})
+    left = {x for lines in cands.values() for x in lines}
+    p["ai"] = [x for x in p.get("ai") or [] if x in left]           # (the day pictures' ✨ lines stay)
+    return True
+
+
 async def new_draft(poster: Any, group: str, which: str, host: str = "") -> Dict[str, Any]:
     """A fresh draft: the article's sections between the host intro and outro, all in."""
     _, _name, label, off = _which(which)
@@ -140,6 +235,7 @@ async def new_draft(poster: Any, group: str, which: str, host: str = "") -> Dict
     key = host if host in hosts.HOSTS else (only if only in hosts.HOSTS else random.choice(list(hosts.HOSTS)))
     f = hosts.facts(poster.store, week)
     p = {"group": group, "which": which, "label": label, "off": off, "host": key, "facts": f,
+         "week_of": week_mark(poster, {"label": label, "off": off}),      # which week this is (``is_stale``)
          "notes": hosts.notes(f), "candidates": {}, "picks": {}, "ai": [], "built_at": time.time(),
          "heading": "" if label else WEEK_HEADINGS.get(off, "This Week"), "pose": "",
          "opener_kind": "pose", "desk_kind": "desk", "pics": {"intro": "opener", "outro": "desk"}, "texts": {},
@@ -273,7 +369,8 @@ def _ask_of(p: Dict[str, Any], slot: str) -> Tuple[str, str, Dict[str, str]]:
         return a["day"], (p.get("day_text") or {}).get(slot[3:], ""), dict(more, kind="day")
     facts = kobold.facts_text(p.get("facts") or {})
     if slot.startswith("note"):
-        n = (p.get("notes") or [{}] * 4)[int(slot[4:])]
+        notes = p.get("notes") or []                # a note that is gone since a Regen: asked without its text
+        n = notes[int(slot[4:])] if slot[4:].isdigit() and int(slot[4:]) < len(notes) else {}
         return (a["note"].replace("{note}", f"{n.get('label', '').lower()}: {n.get('value', '')}"), facts,
                 dict(more, kind="note"))
     if slot == "reply":
@@ -623,7 +720,8 @@ def page(poster: Any, dkey: str, p: Dict[str, Any], saved: str = "", week: Any =
                + (f'<pre class=help style="white-space:pre-wrap">{_e(p.get("ai_raw"))}</pre>'
                   if p.get("ai_state") == "nolines" and p.get("ai_raw") else "")
                if ai_on else '<p class=help>Set a KoboldCpp address on <a href="/settings#kobold">Settings</a> for ✨ lines.</p>')
-    built = time.strftime("%H:%M", time.localtime(float(p.get("built_at") or 0)))
+    # when the calendar sections were last built, in the bot's time zone and with the day (a draft can be days old)
+    built = f"{datetime.fromtimestamp(float(p.get('built_at') or 0), getattr(poster, 'tz', None)):%a %b %d, %H:%M}"
     look = p.get("day_look", "host")
     lopts = "".join(f'<option value="{v}"{" selected" if v == look else ""}>{_e(n)}</option>'
                     for v, n in (("host", "In the host's look (with their line)"), ("board", "Board look")))
@@ -670,7 +768,9 @@ def page(poster: Any, dkey: str, p: Dict[str, Any], saved: str = "", week: Any =
             f'calendar section</button> <button name=action value=add_text class=alt>+ Add a text section</button> '
             f'<button name=action value=reset class=alt>Start over</button></p></div></details>')
     view = f'/settings/article/view?d={quote(dkey)}'
-    body = (_picker(poster.store, p["group"], p["which"])
+    # which dates this draft covers, right under the picker (the week the pictures are drawn from)
+    dates = f'<p class=help>This article covers <b>{_e(week.range_text)}</b>.</p>' if week is not None else ""
+    body = (_picker(poster.store, p["group"], p["which"]) + dates
             + f'<form method=post action=/settings/article data-live data-foldkey="{_e(dkey)}">'
               f'<input type=hidden name=d value="{_e(dkey)}"><input type=hidden name=order value="">{head}'
             + f'<div class=secs data-draglist>{"".join(secs)}</div>'
@@ -897,32 +997,36 @@ def _move(p: Dict[str, Any], sid: str, step: int) -> None:
 def add_routes(app: web.Application, poster: Any) -> None:
     store = poster.store
 
-    async def _load(group: str, which: str) -> Tuple[str, Dict[str, Any]]:
-        dkey = draft_key(group, which)
-        p = store.get(dkey)
-        if not p:
-            p = await new_draft(poster, group, which)
-            store.put(dkey, p)
-        return dkey, migrate(p)
-
     async def get(request: web.Request) -> web.Response:
         group = groups.find(request.query.get("group", "")) or "flavr"
         which = _which(request.query.get("which", ""))[0]
-        dkey, p = await _load(group, which)
+        dkey, p, rolled = await current(poster, group, which)       # never an earlier week's draft
         week, _ = await _article(poster, p)
-        return web.Response(text=page(poster, dkey, p, request.query.get("saved", ""), week), content_type="text/html")
+        return web.Response(text=page(poster, dkey, p, rolled or request.query.get("saved", ""), week),
+                            content_type="text/html")
 
     def _back(p: Dict[str, Any], note: str, anchor: str = "") -> web.HTTPSeeOther:
         return web.HTTPSeeOther(f"/settings/article?group={quote(p['group'])}&which={quote(p['which'])}"
                                 f"&saved={quote(note)}" + (f"#s-{anchor}" if anchor else ""))
 
     async def post(request: web.Request) -> web.Response:
+        """Every button and the page's own saves. One at a time per draft (host_picker.draft_lock): some
+        buttons wait for the calendar or KoboldCpp between reading the draft and saving it."""
         form = await request.post()
         dkey = str(form.get("d") or "")
+        if not dkey.startswith(PREFIX):         # (not a draft's key: no lock is made for it)
+            raise web.HTTPSeeOther("/settings/article?saved=" + quote("That draft is gone; here's a fresh one."))
+        async with host_picker.draft_lock(dkey):
+            return await _act(form, dkey)
+
+    async def _act(form: Any, dkey: str) -> web.Response:
+        """``post`` with the draft's lock held: save the form into the draft, then do the button's action."""
         p = store.get(dkey) if dkey.startswith(PREFIX) else None
         if not p:
             raise web.HTTPSeeOther("/settings/article?saved=" + quote("That draft is gone; here's a fresh one."))
         migrate(p)
+        if is_stale(poster, p):                 # the page was open while the week changed: nothing of it is saved,
+            raise _back(p, "")                  # the editor page puts the new week's draft there and says so
         action = str(form.get("action") or "save")
         verb, _, sid = action.partition(":")
         _save_form(p, form)
@@ -998,6 +1102,8 @@ def add_routes(app: web.Application, poster: Any) -> None:
             new = str(form.get("host") or "")
             if new in hosts.HOSTS and new != p["host"]:
                 p["host"], p["ai"], p["picks"] = new, [], {}
+                # picked pool pictures are the OLD host's ("b2" is another picture in the new host's pool)
+                p["pins"], p["day_vars"] = {}, {}
                 p["candidates"] = {}
                 _host_lines(p)
                 week, _ = await _article(poster, p)
@@ -1023,9 +1129,9 @@ def add_routes(app: web.Application, poster: Any) -> None:
             if sid.startswith("day") or verb == "regen_all":
                 _day_lines(p, week, sid[3:] if verb == "regen" else "")
                 _drop_day_talls(p, sid[3:] if verb == "regen" else "")     # tall day pictures are built anew below
-            if verb == "regen_all":         # the facts (and so the host lines' numbers) may have moved too
-                p["facts"] = hosts.facts(store, week)
-                p["notes"] = hosts.notes(p["facts"])
+            if verb == "regen_all" and _new_numbers(p, hosts.facts(store, week)):
+                # the facts moved, so the host lines got the new numbers too (``_new_numbers``)
+                note += " The week's numbers changed, so the host lines are new too (lines you typed stay)."
         await ensure_day_talls(poster, p)       # a day just switched to the tall style gets its picture
         p["saved_at"] = time.time()
         store.put(dkey, p)
@@ -1075,6 +1181,8 @@ def add_routes(app: web.Application, poster: Any) -> None:
         if poster.shooter is None:
             raise web.HTTPServiceUnavailable(text="No Chromium for pictures.")
         week, _ = await _article(poster, p)
+        if i >= len(week.days):                     # a review has 3 or 4 days, not 7
+            raise web.HTTPNotFound()
         await poster.images.fetch_all(week)         # the stream thumbnails, cached like the board's
         kind = (p.get("day_kinds") or {}).get(str(i), "")
         pins = dict(p.get("pins") or {})

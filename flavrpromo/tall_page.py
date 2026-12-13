@@ -748,6 +748,8 @@ def add_routes(app: web.Application, poster: Any) -> None:
         p = store.get(dkey) if dkey.startswith(article_editor.PREFIX) else None
         if not p or tid not in (p.get("talls") or {}):
             raise web.HTTPNotFound(text="That tall picture isn't in a draft any more.")
+        if article_editor.is_stale(poster, p):   # made for an earlier week: the editor page starts the new week's
+            raise web.HTTPSeeOther(f"/settings/article?group={quote(p['group'])}&which={quote(p['which'])}")
         article_editor.migrate(p)
         _tidy_old(p["talls"][tid].get("chunks") or [])
         return p
@@ -764,8 +766,19 @@ def add_routes(app: web.Application, poster: Any) -> None:
                             content_type="text/html")
 
     async def post(request: web.Request) -> web.Response:
+        """Every button of the builder. One at a time per draft (host_picker.draft_lock, shared with the
+        article editor and the background ✨ writers): it waits for the calendar, KoboldCpp or IGDB
+        between reading the draft and saving all of it."""
         form = await request.post()
-        dkey, tid = str(form.get("d") or ""), str(form.get("t") or "")
+        dkey = str(form.get("d") or "")
+        if not dkey.startswith(article_editor.PREFIX):      # (not a draft's key: no lock is made for it)
+            raise web.HTTPNotFound(text="That tall picture isn't in a draft any more.")
+        async with host_picker.draft_lock(dkey):
+            return await _act(form, dkey)
+
+    async def _act(form: Any, dkey: str) -> web.Response:
+        """``post`` with the draft's lock held."""
+        tid = str(form.get("t") or "")
         p = _load(dkey, tid)
         week, _ = await article_editor._article(poster, p)
         chunks: List[Dict[str, Any]] = p["talls"][tid]["chunks"]
@@ -965,12 +978,11 @@ def add_routes(app: web.Application, poster: Any) -> None:
     async def talls_get(request: web.Request) -> web.Response:
         """The list page: this week's tall pictures and "make a new one" (``talls_page``)."""
         group, which = _which_week(request.query)
-        p = store.get(article_editor.draft_key(group, which))
-        if p:
-            article_editor.migrate(p)
+        # (an earlier week's draft is replaced here like on the editor page: its pictures were that week's)
+        _dkey, p, rolled = await article_editor.current(poster, group, which, make=False)
         _, _name, label, off = article_editor._which(which)
         week, _ = await article_editor._article(poster, p or {"group": group, "label": label, "off": off})
-        return web.Response(text=talls_page(poster, group, which, p, week, request.query.get("saved", "")),
+        return web.Response(text=talls_page(poster, group, which, p, week, rolled or request.query.get("saved", "")),
                             content_type="text/html")
 
     async def talls_post(request: web.Request) -> web.Response:
@@ -979,9 +991,14 @@ def add_routes(app: web.Application, poster: Any) -> None:
         picture's section is off, so it is not part of the article. Then straight to the builder."""
         form = await request.post()
         group, which = _which_week(form)
+        await article_editor.current(poster, group, which)      # makes the draft, or rolls it over to this week
         dkey = article_editor.draft_key(group, which)
-        p = store.get(dkey) or await article_editor.new_draft(poster, group, which)
-        article_editor.migrate(p)
+        async with host_picker.draft_lock(dkey):                # (read to save, like ``post``)
+            return await _talls_act(form, group, which, dkey)
+
+    async def _talls_act(form: Any, group: str, which: str, dkey: str) -> web.Response:
+        """``talls_post`` with the draft's lock held."""
+        p = article_editor.migrate(store.get(dkey))
         week, _ = await article_editor._article(poster, p)
         verb, _, tid = str(form.get("action") or "").partition(":")
         here = f"/settings/talls?group={quote(group)}&which={quote(which)}&saved="
