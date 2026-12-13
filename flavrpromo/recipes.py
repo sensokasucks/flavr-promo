@@ -358,19 +358,21 @@ async def _write_all(poster: Any, dkey: str, tid: str, week: Any) -> None:
         except Exception:
             log.exception("KoboldCpp remark failed")
             line = ""
-        p = store.get(dkey)                           # re-read: saved edits must not be overwritten
-        c = next((x for x in (p or {}).get("talls", {}).get(tid, {}).get("chunks", []) if x["id"] == cid), None)
         if not line:
             state = "offline" if not str(getattr(poster.kobold, "last_raw", "") or "").strip() else "nolines"
             break
-        if c is not None and not c.get(field(c)):
-            c[field(c)] = line
-            p["saved_at"] = time.time()
+        async with host_picker.draft_lock(dkey):      # a save that is waiting for something finishes first
+            p = store.get(dkey)                       # re-read: saved edits must not be overwritten
+            c = next((x for x in (p or {}).get("talls", {}).get(tid, {}).get("chunks", []) if x["id"] == cid), None)
+            if c is not None and not c.get(field(c)):
+                c[field(c)] = line
+                p["saved_at"] = time.time()
+                store.put(dkey, p)
+    async with host_picker.draft_lock(dkey):
+        p = store.get(dkey)
+        if p and tid in (p.get("talls") or {}):
+            p["talls"][tid]["ai_state"] = state
             store.put(dkey, p)
-    p = store.get(dkey)
-    if p and tid in (p.get("talls") or {}):
-        p["talls"][tid]["ai_state"] = state
-        store.put(dkey, p)
 
 
 # ---- the recipes ---------------------------------------------------------------------------------

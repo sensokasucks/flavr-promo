@@ -54,6 +54,18 @@ PREVIEW_WAIT = 3                # hours the Sunday board waits for the preview p
 PREVIEW_SLOTS = ("opener", "note", "reply")  # the preview's slots (no desk card): what KoboldCpp is asked for
 NO_REPLY = "__none"             # the form value of a "reply" slot's "no reply" choice (saved as an empty pick)
 _tasks: Dict[str, "asyncio.Task[None]"] = {}     # KoboldCpp writing for a pending review (key → task)
+_locks: Dict[str, asyncio.Lock] = {}             # one per draft / pending review key (``draft_lock``)
+
+
+def draft_lock(k: str) -> asyncio.Lock:
+    """The lock of one draft or pending review (kv key ``k``). Everything that reads a draft, waits for
+    something (the calendar, KoboldCpp, IGDB) and then saves the WHOLE draft back holds it from the read
+    to the save, so a slow save can't write an old copy over what another one saved meanwhile (the
+    background ✨ writers' lines, a menu the page saved by itself). Held by: the article editor's and the
+    tall builder's POST handlers (flavrpromo/article_editor.py, tall_page.py), ``_write`` below and
+    flavrpromo/recipes.py ``_write_all`` (only around their own re-read + save, never while KoboldCpp
+    writes). Not re-entrant: code already inside it must not take it again."""
+    return _locks.setdefault(k, asyncio.Lock())
 
 
 def key_of(label: str, group: str) -> str:
@@ -169,21 +181,22 @@ async def _write(poster: Any, k: str, host: str, only: tuple = ()) -> None:
     except Exception:
         log.exception("KoboldCpp lines failed")
         got = {}
-    p = store.get(k)                                # re-read: the owner may have saved picks meanwhile
-    if not p or p.get("host") != host:
-        return                                      # posted, replaced or host swapped: these lines don't fit
-    ai = list(p.get("ai") or [])
-    for slot, lines in got.items():
-        if slot in (p.get("candidates") or {}):
-            new = [x for x in lines if x not in p["candidates"][slot]]
-            p["candidates"][slot] = new + p["candidates"][slot]
-            ai += new
-    p["ai"] = ai
-    # nothing usable: unreachable, or it answered in a shape parse couldn't read (shown with its answer)
-    raw = str(getattr(poster.kobold, "last_raw", "") or "")
-    p["ai_state"] = "done" if got else "nolines" if raw.strip() else "offline"
-    p["ai_raw"] = "" if got else raw[:300]
-    store.put(k, p)
+    async with draft_lock(k):                       # a save that is waiting for something finishes first
+        p = store.get(k)                            # re-read: the owner may have saved picks meanwhile
+        if not p or p.get("host") != host:
+            return                                  # posted, replaced or host swapped: these lines don't fit
+        ai = list(p.get("ai") or [])
+        for slot, lines in got.items():
+            if slot in (p.get("candidates") or {}):
+                new = [x for x in lines if x not in p["candidates"][slot]]
+                p["candidates"][slot] = new + p["candidates"][slot]
+                ai += new
+        p["ai"] = ai
+        # nothing usable: unreachable, or it answered in a shape parse couldn't read (shown with its answer)
+        raw = str(getattr(poster.kobold, "last_raw", "") or "")
+        p["ai_state"] = "done" if got else "nolines" if raw.strip() else "offline"
+        p["ai_raw"] = "" if got else raw[:300]
+        store.put(k, p)
 
 
 def link(poster: Any) -> str:
