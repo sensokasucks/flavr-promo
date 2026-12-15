@@ -746,3 +746,24 @@ async def test_fact_file_from_the_website():
         except Refused:
             pass
     assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"] == good
+
+
+async def test_talent_picks_their_own_end_wait():
+    """Sen 2026-12-15: My page's "When a stream ends" (talent_update "end_wait", minutes 5-15, 0 = default)."""
+    from flavrpromo.watcher import END_WAIT_KEY
+    s, mochi, kuro = world()
+    a = EditApplier(s, OWNER, manages_other_only)
+    await a.apply({"op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "end_wait": 12}})
+    assert s.get(END_WAIT_KEY) == {str(mochi): 12}
+    snap = build_snapshot(s, end_default=7)
+    assert snap["end_wait_default"] == 7
+    assert next(t for t in snap["talents"] if t["id"] == str(mochi))["end_wait"] == 12
+    assert next(t for t in snap["talents"] if t["id"] == str(kuro))["end_wait"] == 0
+    for bad in (4, 16, "10", True, 7.5):
+        try:
+            await a.apply({"op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "end_wait": bad}})
+        except Refused:
+            continue
+        raise AssertionError(f"accepted {bad!r}")
+    await a.apply({"op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "end_wait": 0}})
+    assert s.get(END_WAIT_KEY) == {}                         # back to the bot's default

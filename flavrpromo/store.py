@@ -141,7 +141,8 @@ CURRENT_SERVER: contextvars.ContextVar[int] = contextvars.ContextVar("flavrpromo
 SHARED_KEYS = ("home_server", "allowed_servers", "pending_servers", "watcher_state", "data_heartbeat",
                "backup_", "youtube_deep_check", "title_games.", "game_words.", "signoff_last.", "host_cards",
                "host_templates", "host_said", "kobold", "tall_", "article_draft", "collab_detect", "promo.",
-               "test_", "site_")
+               "test_", "site_",
+               "end_wait")          # each talent's own stream-end wait (flavrpromo/watcher.py END_WAIT_KEY)
 # what a stream's row holds about its Discord post; per server (sessions for home, live_posts for others).
 # The same list as flavrpromo/link.py POST_FIELDS.
 POST_FIELDS = ("post_channel", "post_message", "extra_posts", "host", "host_game")

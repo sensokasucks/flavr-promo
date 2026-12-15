@@ -229,3 +229,22 @@ async def test_a_platform_not_asked_since_start_is_still_waited_for():
     assert [e[0] for e in log] == ["start"]
     await w.check("youtube")
     assert log[-1][0] == "end"
+
+
+async def test_a_talent_can_wait_longer_than_the_default():
+    """Their own pick from the website (kv END_WAIT_KEY, minutes) wins over end_grace."""
+    from flavrpromo.watcher import END_WAIT_KEY
+    store, ch, clock, w, log = setup()
+    sen = store.person("Sensoka")["id"]
+    store.put(END_WAIT_KEY, {str(sen): 12})
+    ch["twitch"].now = {"sensoka": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += 11 * 60
+    await w.check("twitch")
+    assert [e[0] for e in log] == ["start"]
+    clock["t"] += 60
+    await w.check("twitch")
+    assert log[-1] == ("end", "Sensoka", 10_000.0)
+    store.put(END_WAIT_KEY, {str(sen): 99})                 # out of range: the default again
+    assert w.grace_for({"id": sen}, store.get(END_WAIT_KEY)) == w.end_grace

@@ -8,7 +8,8 @@ answers per PERSON, not per channel:
 
   * live on several platforms at once (multistreaming) = one session with several platforms;
   * the session ends END_GRACE (``end_grace``, setting END_GRACE_MIN, default 5 min; Sen 2026-12-15:
-    ends used to take 15+ min to show) after the last time any platform said live, and its end time
+    ends used to take 15+ min to show; each talent may pick their own 5-15 min on the website, kv
+    END_WAIT_KEY, ``grace_for``) after the last time any platform said live, and its end time
     is that last sighting (not when the watcher noticed). It only ends once the platforms the stream
     was on at that last sighting have been checked AFTER it, and so has every platform the person
     streams on that hasn't answered once since this watcher started: right after the bot starts,
@@ -74,6 +75,12 @@ RESTART_GRACE = 15 * 60.0
 # seconds offline on every platform before a stream counts as ended: the default of Watcher.end_grace,
 # which flavrpromo/__main__.py sets from END_GRACE_MIN (config.py; 1-15 min)
 END_GRACE = 5 * 60.0
+# Each talent's own wait (Sen 2026-12-15, the website's My page "When a stream ends", edit talent_update
+# "end_wait", flavrpromo/sitelink.py ``EditApplier._talent_update``): kv END_WAIT_KEY = {person id (text):
+# minutes}, END_WAIT_MIN..END_WAIT_MAX; a person not in it uses end_grace. Shared by every server
+# (store.SHARED_KEYS) and read by the Data half here. Same range as vtuberhq-site sitedata.END_WAIT_CHOICES.
+END_WAIT_KEY = "end_wait"
+END_WAIT_MIN, END_WAIT_MAX = 5, 15
 BACKFILL_MERGE = 30 * 60.0     # backfill: one person's streams on two platforms this close = one multistream
 SCHEDULE_EVERY = 6 * 3600.0     # Twitch schedule look-ups: one call per Twitch account this often
 
@@ -401,16 +408,28 @@ class Watcher:
                 self._guessing.discard(title)
         asyncio.get_running_loop().create_task(run())
 
+    def grace_for(self, person: Dict[str, Any], waits: Dict[str, Any]) -> float:
+        """Seconds offline before ``person``'s stream ends: their own pick from the website (``waits`` =
+        kv END_WAIT_KEY, minutes, END_WAIT_MIN..END_WAIT_MAX), else ``end_grace`` (END_GRACE_MIN)."""
+        mins = waits.get(str(person["id"])) if isinstance(waits, dict) else None
+        if isinstance(mins, int) and not isinstance(mins, bool) and END_WAIT_MIN <= mins <= END_WAIT_MAX:
+            return mins * 60.0
+        return self.end_grace
+
     async def reconcile(self) -> None:
         async with self._lock:
             now = self.clock()
+            waits = self.store.get(END_WAIT_KEY) or {}     # the talents' own waits, read once a round
             for person in self.store.everyone():
                 try:
-                    await self._one(person, now)
+                    await self._one(person, now, self.grace_for(person, waits))
                 except Exception:
                     log.exception("watcher update for %s failed", person.get("name"))
 
-    async def _one(self, person: Dict[str, Any], now: float) -> None:
+    async def _one(self, person: Dict[str, Any], now: float, grace: Optional[float] = None) -> None:
+        """One person's merge (``reconcile``). ``grace``: seconds offline before their stream ends
+        (``grace_for``; None = end_grace)."""
+        grace = self.end_grace if grace is None else grace
         live_on = self.live_on(person)
         open_s = self.store.open_session(person["id"])
         if live_on:
@@ -462,7 +481,7 @@ class Watcher:
                 channel, message = await self.on_start(person, session, live_on)
                 if message:
                     self.store.update_session(sid, post_channel=str(channel), post_message=str(message))
-        elif open_s and (now - float(open_s["last_seen"]) < min(self.end_grace, RESTART_GRACE)
+        elif open_s and (now - float(open_s["last_seen"]) < min(grace, RESTART_GRACE)
                          or not self._may_end(person, open_s)):
             self._gone.add(person["id"])        # offline for now; a comeback counts as a restart
         elif open_s:
