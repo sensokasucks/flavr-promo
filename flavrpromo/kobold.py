@@ -319,6 +319,37 @@ def facts_text(f: Dict[str, Any]) -> str:
     return ", ".join(parts) + "."
 
 
+# how each website pick (sitelink.PRONOUNS; people.facts "pronoun") reads in the prompt
+PRONOUN_WORDS = {"she": "she/her", "he": "he/him", "they": "they/them"}
+
+
+def pronoun_note(store: Any, facts: str) -> str:
+    """One more sentence for a facts sentence: how to refer to the streamers it names, e.g. " How to refer to
+    people: Lulu is she/her; Rex is he/him. For anyone else use their name or they." ("" when nobody named in
+    ``facts`` has picked one). Sen 2026-12-15: screen names don't tell the AI host whether someone is a he or a
+    she, so each talent may say on the website's My page (Fact file "pronoun", sitelink.FACT_LIMITS). Read from
+    the master list (store.everyone: people.facts JSON); a name counts when it stands in ``facts`` as written.
+    Called by ``Kobold.line`` for every request; fails soft (no store, no column, bad JSON = "")."""
+    everyone = getattr(store, "everyone", None)
+    if everyone is None or not facts:
+        return ""
+    found = []
+    try:
+        for p in everyone():
+            name = str(p.get("name") or "")
+            try:
+                pick = (json.loads(p.get("facts") or "{}") or {}).get("pronoun", "")
+            except (TypeError, ValueError):
+                continue
+            if name and pick in PRONOUN_WORDS and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", facts):
+                found.append(f"{name} is {PRONOUN_WORDS[pick]}")
+    except Exception:           # the hosts' lines must never fail over this
+        return ""
+    if not found:
+        return ""
+    return " How to refer to people: " + "; ".join(found) + ". For anyone else use their name or they."
+
+
 def prompt(key: str, ask: str, facts: str, angle: str = "", avoid: Any = (),
            rng: Optional[random.Random] = None) -> str:
     """The whole prompt for one request (KoboldCpp's plain text completion). ``angle``: this request's
@@ -487,6 +518,7 @@ class Kobold:
         same as a remembered one is asked for once more with another angle. ``name`` / ``said_line``:
         the banter blanks (who is answered, what they said)."""
         text = facts if isinstance(facts, str) else facts_text(facts)
+        text += pronoun_note(self.store, text)      # he / she / they of the people named (website Fact file)
         full = fill_ask(ask, 1, heading, length_of(kind or "opener", self.chatty), name, said_line)
         same = list(avoid)                      # earlier lines for THIS subject: always safe to list
         old = [x for x in said(self.store, key, kind, self.memory) if x not in avoid]

@@ -62,7 +62,8 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
                                (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture, scheme)
-  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS),
+  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS,
+  with "pronoun" = how the hosts refer to the talent, PRONOUNS),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
   promo_hide                   the owner or Manage Server in a server that follows them
@@ -200,7 +201,13 @@ X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 # the website's Fact file (feature "facts", Sen 2026-12-12; ``EditApplier._facts``): its keys and their limits in
 # letters. Must stay the same as vtuberhq-site sitedata.FACT_LIMITS / FACT_KEYS (docs/SYNC.md "facts").
 FACT_LIMITS = {"debut": 10, "birthday": 5, "fan_name": 40, "hashtag": 40, "mark": 16,
-               "art_by": 60, "art_url": PROMO_URL_MAX, "rig_by": 60, "rig_url": PROMO_URL_MAX}
+               "art_by": 60, "art_url": PROMO_URL_MAX, "rig_by": 60, "rig_url": PROMO_URL_MAX, "pronoun": 4}
+# "pronoun" (Sen 2026-12-15: "it's just hard for the ai host to guess that going by internet screen names"): how the
+# hosts should refer to the talent, one of PRONOUNS ("" = not said: the hosts then use the name or "they"). The
+# talent picks it on the website's My page; flavrpromo/kobold.py ``pronoun_note`` tells KoboldCpp. Never shown
+# publicly. A website from before this key sends the Fact file without it (FACT_OPTIONAL): taken as "".
+PRONOUNS = ("", "she", "he", "they")       # the same list as vtuberhq-site sitedata.PRONOUNS
+FACT_OPTIONAL = ("pronoun",)
 DEBUT_RE = re.compile(r"^(19[89]\d|20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 BIRTHDAY_RE = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 HASHTAG_RE = re.compile(r"^[^\W]{1,40}$")         # letters, digits and _ in any script (the website's rule)
@@ -1274,11 +1281,11 @@ class EditApplier:
     def _facts(raw: Any) -> Dict[str, str]:
         """The website's Fact file: a dict with exactly the FACT_LIMITS keys, each a string within its limit; days
         real days, the hashtag one word, the credit links https. Anything else is Refused, so nothing half-saves."""
-        if not isinstance(raw, dict) or set(raw) != set(FACT_LIMITS):
+        if not isinstance(raw, dict) or not (set(FACT_LIMITS) - set(FACT_OPTIONAL) <= set(raw) <= set(FACT_LIMITS)):
             raise Refused("not understood")
         out = {}
         for key, limit in FACT_LIMITS.items():
-            value = raw[key]
+            value = raw.get(key, "")            # only a FACT_OPTIONAL key can be missing (an older website)
             if not isinstance(value, str) or len(value) > limit or any(c in value for c in "\r\n\t"):
                 raise Refused("not understood")
             out[key] = value.strip()
@@ -1294,6 +1301,8 @@ class EditApplier:
                     raise Refused("not understood")
         if out["hashtag"] and not HASHTAG_RE.match(out["hashtag"]):
             raise Refused("a hashtag is one word")
+        if out["pronoun"] not in PRONOUNS:
+            raise Refused("not understood")
         for key in ("art_url", "rig_url"):
             url = out[key]
             if url and (not url.lower().startswith("https://") or any(c in url for c in " \"'<>\\`")):
