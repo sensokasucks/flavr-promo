@@ -23,6 +23,9 @@ x-shared-settings: &shared
   KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
   KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
   TZ: ${TZ:-America/New_York}
+  # minutes offline everywhere before a stream counts as ended: the watcher (Data side) uses it, the
+  # website link (Discord side) tells the website, whose My page lets each talent pick their own 5-15
+  END_GRACE_MIN: ${END_GRACE_MIN:-5}
   # the test stack only (docs/TEST_STACK.md): both halves need to know, so the Data one leaves the
   # platforms alone unless TEST_CHECKS is on
   TEST_MODE: ${TEST_MODE:-}
