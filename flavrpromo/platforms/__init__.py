@@ -4,7 +4,8 @@ asked politely (batched, a few minutes apart), so no platform sees this as a scr
 
   twitch.py   Helix: app sign-in (client credentials), users, streams (100 per call), schedule, videos
   youtube.py  each channel's public RSS feed + one Data API videos.list call (free key, 1 unit per 50 videos)
-  kick.py     Kick's public API: app sign-in, channels (up to 50 slugs per call)
+  kick.py     Kick's public API: app sign-in, channels (up to 50 slugs per call); with KICK_VODS also
+              the (unofficial) VOD list of each channel, Sen 2026-12-15
 
 Every checker has the same shape:
   await checker.resolve(handles) -> {handle: {"platform_id", "display", "avatar"} or None}

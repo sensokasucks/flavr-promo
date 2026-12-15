@@ -22,6 +22,10 @@ x-shared-settings: &shared
   YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
   KICK_CLIENT_ID: ${KICK_CLIENT_ID:-}
   KICK_CLIENT_SECRET: ${KICK_CLIENT_SECRET:-}
+  # Kick VODs (unofficial list, off unless 1): the Data side's rounds; both sides look one up at a stream's end
+  KICK_VODS: ${KICK_VODS:-}
+  KICK_VODS_EVERY_H: ${KICK_VODS_EVERY_H:-3}
+  KICK_VOD_MIN_MIN: ${KICK_VOD_MIN_MIN:-5}
   TZ: ${TZ:-America/New_York}
   # minutes offline everywhere before a stream counts as ended: the watcher (Data side) uses it, the
   # website link (Discord side) tells the website, whose My page lets each talent pick their own 5-15

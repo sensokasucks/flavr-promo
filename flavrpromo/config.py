@@ -73,6 +73,13 @@ class Settings:
     twitch_every: int = 120
     youtube_every: int = 600
     kick_every: int = 180
+    # Kick VODs (Sen 2026-12-15, flavrpromo/platforms/kick.py): KICK_VODS reads each Kick channel's VOD
+    # list, which is NOT part of Kick's official API (the one exception to "official APIs only"), so off
+    # unless set. KICK_VODS_EVERY_H: hours between rounds (1-24; Watcher.run_kick_vods). KICK_VOD_MIN_MIN:
+    # VODs shorter than this many minutes are left out (0-60).
+    kick_vods: bool = False
+    kick_vods_every_h: int = 3
+    kick_vod_min_min: int = 5
     # END_GRACE_MIN: minutes offline on every platform before a stream counts as ended (flavrpromo/watcher.py
     # Watcher.end_grace; 1-15, default 5). A comeback within 15 min of the end is still the same stream.
     end_grace_min: int = 5
@@ -146,6 +153,9 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         twitch_every=max(60, _int(env, "TWITCH_EVERY_SEC", 120)),
         youtube_every=max(300, _int(env, "YOUTUBE_EVERY_SEC", 600)),
         kick_every=max(120, _int(env, "KICK_EVERY_SEC", 180)),
+        kick_vods=_bool(env, "KICK_VODS", False),
+        kick_vods_every_h=min(24, max(1, _int(env, "KICK_VODS_EVERY_H", 3))),
+        kick_vod_min_min=min(60, max(0, _int(env, "KICK_VOD_MIN_MIN", 5))),
         end_grace_min=min(15, max(1, _int(env, "END_GRACE_MIN", 5))),
         timezone=g("TZ", "America/New_York"),
         quiet_hours=_hours(g("QUIET_HOURS"), (3, 11)),
@@ -183,7 +193,8 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
 ENV_NAMES = (
     "DISCORD_TOKEN", "OWNER_ID", "GUILD_ID", "LISTEN_HOST", "LISTEN_PORT", "WEB_ADDRESS",
     "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "YOUTUBE_API_KEY", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
-    "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC", "END_GRACE_MIN", "TZ", "QUIET_HOURS",
+    "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC",
+    "KICK_VODS", "KICK_VODS_EVERY_H", "KICK_VOD_MIN_MIN", "END_GRACE_MIN", "TZ", "QUIET_HOURS",
     "KOBOLD_URL", "KOBOLD_KEY", "CALENDAR_PREVIEW_HOUR", "CHROMIUM_PATH",
     "PROMO_WEEKLY_LIMIT", "PROMO_WAIT_HOURS",
     "BACKUP_PASSPHRASE", "BACKUP_HOUR", "BACKUP_KEEP",

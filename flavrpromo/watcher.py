@@ -27,9 +27,9 @@ answers per PERSON, not per channel:
 The main platform (the link and picture a post shows) is the person's own pick, else the first
 live one of YouTube, Twitch, Kick.
 
-Each finished stream gets its VOD looked up (``find_vod``: the Twitch archive, or the YouTube
-stream page itself, which becomes the VOD) before ``on_end`` runs, so the post and the weekly
-calendar can link it.
+Each finished stream gets its VOD looked up (``find_vod``: the Twitch archive, the YouTube
+stream page itself, which becomes the VOD, or with KICK_VODS the Kick VOD) before ``on_end`` runs,
+so the post and the weekly calendar can link it.
 
 Upcoming streams for the calendar: ``refresh_schedules`` asks Twitch's schedule API for every
 Twitch account every SCHEDULE_EVERY (6 h), and each YouTube check saves the waiting rooms it
@@ -38,7 +38,7 @@ item the bot hadn't seen before (flavrpromo/calendar_post.py turns those into ca
 
 Weeks the bot wasn't watching (it only knows what it saw live): ``backfill(start, end)`` asks
 each platform for the streams that FINISHED in that time (Twitch past broadcasts, YouTube's uploads
-list with real start / end times; Kick's API has no list of past streams) and saves the ones the
+list with real start / end times; Kick's VOD list only with KICK_VODS, flavrpromo/platforms/kick.py) and saves the ones the
 watcher didn't already have as normal sessions marked source "vod". flavrpromo/calendar_post.py
 calls it (``ensure_backfill``) for last week, at start-up, and before each review. A past stream that
 overlaps a session the bot already has isn't added again, but a platform the live check missed is added
@@ -47,6 +47,11 @@ is free (rate limit only), so it is asked for everyone. YouTube's costs quota, s
 only for ACTIVE people (owner 2026-11-20): someone the free checks saw stream or post a video in
 those days (store.last_activity), and only once per new activity: kv "yt_backfill.<start>"
 remembers {person id: when checked}. ``everyone=True`` (/calendar refresh by hand) asks everyone.
+
+Kick VODs (Sen 2026-12-15, KICK_VODS): Kick puts a VOD on its list a while after the stream (its
+list is cached up to ~4 h), so ``run_kick_vods`` runs ``backfill(only={"kick"})`` over the last
+KICK_VOD_DAYS days every KICK_VODS_EVERY_H hours. That adds Kick streams the watcher missed, and
+``_add_missed`` swaps a saved stream's Kick channel / videos-page link for its real VOD link.
 
 After each YouTube check the website's series that are due are read too (flavrpromo/series.py
 ``refresh``: a talent's own playlists, the titles of videos they linked together), a few per check.
@@ -66,12 +71,14 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import games
+from .platforms.kick import is_vod_link
 from .store import PLATFORMS, Store
 
 log = logging.getLogger("flavrpromo.watcher")
 # seconds: a stream that comes back this soon after it ended (its platform start time) is the same
 # stream, reopened with one more restart (``_one``); also how close to "now" backfill leaves streams alone
 RESTART_GRACE = 15 * 60.0
+KICK_VOD_DAYS = 3               # run_kick_vods looks this many days back each time
 # seconds offline on every platform before a stream counts as ended: the default of Watcher.end_grace,
 # which flavrpromo/__main__.py sets from END_GRACE_MIN (config.py; 1-15 min)
 END_GRACE = 5 * 60.0
@@ -241,7 +248,13 @@ class Watcher:
         """(VOD link, VOD picture) of a finished stream, trying the person's main platform first.
 
         YouTube: the stream's own page is its VOD (picture: hqdefault.jpg). Twitch: the newest
-        archive video (Helix videos). Kick has no VOD API: its channel's videos page, no picture."""
+        archive video (Helix videos). Kick: with KICK_VODS its VOD from the channel's list (started
+        within 3 h of this stream), else the channel's videos page (``run_kick_vods`` swaps in the
+        real VOD once Kick lists it).
+
+        The link comes from the first platform that has one; the picture from the first that has one
+        that loads, so a Kick VOD whose own picture doesn't load gets the same stream's YouTube / Twitch
+        picture (Sen 2026-12-15)."""
         try:
             links = json.loads(session.get("links") or "{}") if isinstance(session.get("links"), str) \
                 else dict(session.get("links") or {})
@@ -249,25 +262,48 @@ class Watcher:
             links = {}
         order = sorted(links, key=lambda p: (p != (person.get("main_platform") or "youtube"), PLATFORMS.index(p)
                                              if p in PLATFORMS else 9))
+        url = ""
         for p in order:
-            if p == "youtube":
-                vid = youtube_id(links[p])
-                if vid:
-                    return links[p], f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-            elif p == "twitch" and "twitch" in self.checkers and hasattr(self.checkers["twitch"], "last_vod"):
-                acc = next((a for a in person.get("accounts") or [] if a["platform"] == "twitch" and a["platform_id"]), None)
-                if acc:
-                    try:
-                        vod = await self.checkers["twitch"].last_vod(acc["platform_id"])
-                    except Exception as e:
-                        log.info("Twitch VOD look-up failed: %s", e)
-                        vod = None
-                    # only a VOD made at about this stream's start (not an older one)
-                    if vod and vod.get("url") and abs(float(vod.get("created_at") or session["started_at"])
-                                                      - float(session["started_at"])) < 3 * 3600:
-                        return vod["url"], vod.get("thumb") or ""
-            elif p == "kick" and links[p]:
-                return links[p].rstrip("/") + "/videos", ""
+            got, pic = await self._vod_on(p, person, session, links)
+            url = url or got
+            if url and pic:
+                return url, pic
+        return url, ""
+
+    async def _vod_on(self, p: str, person: Dict[str, Any], session: Dict[str, Any],
+                      links: Dict[str, str]) -> Tuple[str, str]:
+        """``find_vod`` on one platform: (VOD link, picture), either may be ""."""
+        if p == "youtube":
+            vid = youtube_id(links[p])
+            if vid:
+                return links[p], f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        elif p == "twitch" and "twitch" in self.checkers and hasattr(self.checkers["twitch"], "last_vod"):
+            acc = next((a for a in person.get("accounts") or [] if a["platform"] == "twitch" and a["platform_id"]), None)
+            if acc:
+                try:
+                    vod = await self.checkers["twitch"].last_vod(acc["platform_id"])
+                except Exception as e:
+                    log.info("Twitch VOD look-up failed: %s", e)
+                    vod = None
+                # only a VOD made at about this stream's start (not an older one)
+                if vod and vod.get("url") and abs(float(vod.get("created_at") or session["started_at"])
+                                                  - float(session["started_at"])) < 3 * 3600:
+                    return vod["url"], vod.get("thumb") or ""
+        elif p == "kick" and links[p]:
+            kick = self.checkers.get("kick")
+            acc = next((a for a in person.get("accounts") or [] if a["platform"] == "kick" and a["platform_id"]), None)
+            if kick is not None and getattr(kick, "past_ready", False) and acc:
+                try:
+                    vods = await kick.vods(acc["platform_id"])
+                except Exception as e:
+                    log.info("Kick VOD look-up failed: %s", e)
+                    vods = []
+                start = float(session["started_at"])
+                near = [v for v in vods if abs(v["started_at"] - start) < 3 * 3600]
+                if near:
+                    v = min(near, key=lambda v: abs(v["started_at"] - start))
+                    return v["url"], v["thumb"] if await kick.thumb_ok(v["thumb"]) else ""
+            return links[p].rstrip("/") + "/videos", ""
         return "", ""
 
     def _youtube_due(self, person_id: int, start: float, end: float, done: Dict[str, float]) -> bool:
@@ -276,12 +312,27 @@ class Watcher:
         last = self.store.last_activity(person_id, start, end)
         return last > 0 and last > float(done.get(str(person_id), 0))
 
-    async def backfill(self, start: float, end: float, everyone: bool = False) -> int:
+    async def run_kick_vods(self, every_h: float) -> None:
+        """Background task (flavrpromo/__main__.py, only with KICK_VODS): every ``every_h`` hours
+        (KICK_VODS_EVERY_H) fill in the last KICK_VOD_DAYS days from Kick's VOD lists alone. The first
+        run waits one round, so a restart doesn't ask Kick about everyone at once."""
+        while True:
+            await asyncio.sleep(max(1.0, every_h) * 3600)
+            now = self.clock()
+            try:
+                await self.backfill(now - KICK_VOD_DAYS * 86400, now, only={"kick"})
+            except Exception:
+                log.exception("Kick VOD round failed")
+
+    async def backfill(self, start: float, end: float, everyone: bool = False,
+                       only: Optional[set] = None) -> int:
         """Fill [start, end) (unix s) with finished streams from the platforms' own lists; returns how
         many sessions were added. The same person on two platforms within BACKFILL_MERGE (or
         overlapping) = one multistream session. Anything that overlaps a session the bot already has
         is skipped, and so is anything that ended in the last RESTART_GRACE (it may still be live:
-        the watcher owns that one)."""
+        the watcher owns that one). ``only``: ask just these platforms (``run_kick_vods``: {"kick"});
+        None = all. A platform is asked only when its checker is ``past_ready`` (Kick: KICK_VODS) or,
+        without that, ``ready``."""
         now = self.clock()
         known: Dict[int, List[Tuple[float, float]]] = {}
         rows: Dict[int, List[Dict[str, Any]]] = {}      # the saved sessions themselves, to add a missed platform to
@@ -295,8 +346,8 @@ class Watcher:
             found: List[Dict[str, Any]] = []
             for a in person.get("accounts") or []:
                 c = self.checkers.get(a["platform"])
-                if not a.get("platform_id") or c is None or not getattr(c, "ready", True) \
-                        or not hasattr(c, "past_streams"):
+                if not a.get("platform_id") or c is None or (only is not None and a["platform"] not in only) \
+                        or not getattr(c, "past_ready", getattr(c, "ready", True)) or not hasattr(c, "past_streams"):
                     continue
                 if a["platform"] == "youtube":
                     if not everyone and not self._youtube_due(person["id"], start, end, done):
@@ -338,10 +389,12 @@ class Watcher:
                                          source="vod")
                 mine.append((m["started_at"], m["ended_at"]))
                 added += 1
-        self.store.put(done_key, done)
+        if only is None or "youtube" in only:
+            self.store.put(done_key, done)      # (a Kick-only round leaves no "yt_backfill.<start>" row)
         if added or filled:
             log.info("Filled in %d past stream(s) and %d missed platform copy(ies) from the platforms", added, filled)
-        self.last_filled = filled
+        if only is None:
+            self.last_filled = filled           # /calendar refresh reports it; a Kick round mustn't change it
         return added
 
     def _add_missed(self, person: Dict[str, Any], saved: List[Dict[str, Any]], m: Dict[str, Any]) -> int:
@@ -351,7 +404,11 @@ class Watcher:
         backfill skipped the YouTube copy as "already seen". Now each platform of ``m`` the session lacks is
         added (platforms + links), and when the session has no VOD picture, or the added platform is the
         person's main one (default YouTube, like ``find_vod``), its VOD link and picture are taken too.
-        Start / end times are left alone (the watcher's are the real ones). Returns 1 if a session changed."""
+        Start / end times are left alone (the watcher's are the real ones).
+        Kick VODs (Sen 2026-12-15): a Kick copy the session already has, but only as the channel link the
+        live check saw (or find_vod's videos-page stand-in), gets its real VOD link (``is_vod_link``); and
+        when the session's VOD is still such a stand-in, or none, the Kick VOD becomes the session's VOD,
+        with its own picture if it loaded (else the picture it had stays). Returns 1 if a session changed."""
         s = next((x for x in saved if m["started_at"] < float(x["ended_at"] or self.clock())
                   and float(x["started_at"]) < m["ended_at"]), None)
         if s is None or s.get("ended_at") is None:
@@ -362,6 +419,10 @@ class Watcher:
         except ValueError:
             plats, links = [], {}
         new = [p for p in m["platforms"] if p not in plats]
+        better = [p for p in m["platforms"] if p == "kick" and p in plats and is_vod_link(m["links"][p])
+                  and not is_vod_link(links.get(p, ""))]
+        if better:
+            return self._kick_vod_in(s, plats, links, m)
         if not new:
             return 0
         plats = sorted(plats + new, key=lambda p: PLATFORMS.index(p) if p in PLATFORMS else 9)
@@ -376,6 +437,28 @@ class Watcher:
                 fields.update(vod_thumb=m["thumbs"][lead], thumb=m["thumbs"][lead])
         self.store.update_session(int(s["id"]), **fields)
         s.update(fields, platforms=json.dumps(plats), links=json.dumps(links))     # a later copy sees this one
+        return 1
+
+    def _kick_vod_in(self, s: Dict[str, Any], plats: List[str], links: Dict[str, str], m: Dict[str, Any]) -> int:
+        """``_add_missed``: put the Kick VOD of ``m`` on saved session ``s`` (its Kick link was the channel
+        or the videos page), and make it the session's VOD when that was empty or a Kick stand-in. Other
+        platforms ``m`` brings that ``s`` lacks are added too. Returns 1."""
+        for p in m["platforms"]:
+            if p not in plats:
+                plats.append(p)
+        plats.sort(key=lambda p: PLATFORMS.index(p) if p in PLATFORMS else 9)
+        links = {**links, **{p: m["links"][p] for p in m["platforms"] if p not in links or p == "kick"}}
+        fields: Dict[str, Any] = {"platforms": plats, "links": links}
+        vod = str(s.get("vod_url") or "")
+        if not vod or ("kick.com/" in vod and not is_vod_link(vod)):
+            fields.update(vod_url=m["links"]["kick"], url=m["links"]["kick"])
+            # Kick's own picture first; if it didn't load, the same stream's picture from another platform
+            # in ``m``, else whatever the session had
+            pic = m["thumbs"].get("kick") or next((t for t in m["thumbs"].values() if t), "")
+            if pic:
+                fields.update(vod_thumb=pic, thumb=pic)
+        self.store.update_session(int(s["id"]), **fields)
+        s.update(fields, platforms=json.dumps(plats), links=json.dumps(links))
         return 1
 
     async def run_platform(self, platform: str) -> None:

@@ -15,7 +15,9 @@ Rules
 - `/live.json` (flavrpromo/server.py) is read by FlaVR Bot (its `PROMO_URL`); keep its shape or
   change both repos together.
 - Platforms: official, documented APIs only, batched and slow (no page scraping). The owner
-  doesn't want to risk a ban.
+  doesn't want to risk a ban. One exception, Sen 2026-12-15: Kick's VOD list (KICK_VODS, off by default,
+  `platforms/kick.py` top), the JSON Kick's own videos page reads (no sign-in, one channel every few seconds);
+  any failure falls back to the videos-page link.
 - Every Discord message uses `allowed_mentions` none.
 - Weekly calendar decisions (owner): week runs Sunday to Saturday; preview Sunday 10 AM; reviews
   Friday 10 AM (Mon-Thu) and Monday 10 AM (Fri-Sun), no Saturday recap (2026-11-20); YouTube's costly
