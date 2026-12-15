@@ -41,6 +41,8 @@ services:
     environment:
       <<: *shared
       PROMO_ROLE: data
+      # minutes offline everywhere before a stream counts as ended (the watcher runs here)
+      END_GRACE_MIN: ${END_GRACE_MIN:-5}
     volumes:
       - flavr-promo-data:/data
       # FlaVR Bot's data folder, read-only, for the one-time copy on the first start
