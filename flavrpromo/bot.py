@@ -900,7 +900,13 @@ class PromoBot(discord.Client):
                     kw["content"] = said
                 self.store.update_session(session["id"], host_game=game)
         for msg in await self._messages(session):
-            await self._edit(msg, embed=self.live_embed(person, session, live_on), **kw)
+            mkw = dict(kw)
+            # a stream reopened after its end (flavrpromo/watcher.py: back within RESTART_GRACE) still
+            # carries the host's recap picture from _end_here: drop it, keep any other attachment
+            att = getattr(msg, "attachments", None) or []
+            if any(x.filename == "recap.png" for x in att):
+                mkw["attachments"] = [x for x in att if x.filename != "recap.png"]
+            await self._edit(msg, embed=self.live_embed(person, session, live_on), **mkw)
 
     async def _edit(self, msg: discord.Message, **kw: Any) -> None:
         """Edit one go-live card; a card that can't be edited is skipped. That's a card FlaVR Bot posted

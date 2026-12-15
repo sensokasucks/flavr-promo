@@ -7,13 +7,19 @@ KICK_EVERY_SEC 180) through flavrpromo/platforms/. After every check ``reconcile
 answers per PERSON, not per channel:
 
   * live on several platforms at once (multistreaming) = one session with several platforms;
-  * offline on every platform for less than RESTART_GRACE (15 min) and back = the same session
-    ("1 restart"), so a crashed OBS doesn't post twice;
-  * the session ends RESTART_GRACE after the last time any platform said live, and its end time
-    is that last sighting (not when the watcher noticed). It only ends once every platform the
-    person streams on (and that has keys) has been checked AFTER that last sighting: right after
-    the bot starts, Twitch may answer minutes before YouTube, and "not on Twitch" must not end a
-    YouTube stream that simply hasn't been looked at yet (a long redeploy did exactly that);
+  * the session ends END_GRACE (``end_grace``, setting END_GRACE_MIN, default 5 min; Sen 2026-12-15:
+    ends used to take 15+ min to show; each talent may pick their own 5-15 min on the website, kv
+    END_WAIT_KEY, ``grace_for``) after the last time any platform said live, and its end time
+    is that last sighting (not when the watcher noticed). It only ends once the platforms the stream
+    was on at that last sighting have been checked AFTER it, and so has every platform the person
+    streams on that hasn't answered once since this watcher started: right after the bot starts,
+    Twitch may answer minutes before YouTube, and "not on Twitch" must not end a YouTube stream that
+    simply hasn't been looked at yet (a long redeploy did exactly that). A platform the person was
+    NOT live on is not waited for (a Twitch-only stream no longer waits up to 10 min for YouTube);
+  * offline everywhere and back = the same session ("1 restart"), so a crashed OBS doesn't post
+    twice: within END_GRACE nothing ended at all; back within RESTART_GRACE (15 min) of the end
+    (by the platform's start time) reopens the ended session, counts a restart and edits the card
+    back to live (on_change), so a quicker end costs nothing when OBS comes back a few minutes later;
   * a "new" stream whose platform start time is before the person's last stream ended is that
     same stream: the old session is reopened instead of a second one being made
     (``merge_overlaps`` in flavrpromo/store.py also folds such pairs together once at start-up).
@@ -63,7 +69,18 @@ from . import games
 from .store import PLATFORMS, Store
 
 log = logging.getLogger("flavrpromo.watcher")
+# seconds: a stream that comes back this soon after it ended (its platform start time) is the same
+# stream, reopened with one more restart (``_one``); also how close to "now" backfill leaves streams alone
 RESTART_GRACE = 15 * 60.0
+# seconds offline on every platform before a stream counts as ended: the default of Watcher.end_grace,
+# which flavrpromo/__main__.py sets from END_GRACE_MIN (config.py; 1-15 min)
+END_GRACE = 5 * 60.0
+# Each talent's own wait (Sen 2026-12-15, the website's My page "When a stream ends", edit talent_update
+# "end_wait", flavrpromo/sitelink.py ``EditApplier._talent_update``): kv END_WAIT_KEY = {person id (text):
+# minutes}, END_WAIT_MIN..END_WAIT_MAX; a person not in it uses end_grace. Shared by every server
+# (store.SHARED_KEYS) and read by the Data half here. Same range as vtuberhq-site sitedata.END_WAIT_CHOICES.
+END_WAIT_KEY = "end_wait"
+END_WAIT_MIN, END_WAIT_MAX = 5, 15
 BACKFILL_MERGE = 30 * 60.0     # backfill: one person's streams on two platforms this close = one multistream
 SCHEDULE_EVERY = 6 * 3600.0     # Twitch schedule look-ups: one call per Twitch account this often
 
@@ -106,6 +123,9 @@ class Watcher:
         self.on_change: Optional[OnChange] = None
         self.on_end: Optional[OnEnd] = None
         self.on_scheduled: Optional[OnScheduled] = None
+        # seconds offline everywhere before a stream ends (END_GRACE_MIN, set by flavrpromo/__main__.py);
+        # never longer than RESTART_GRACE, or a comeback after the end would be a new stream
+        self.end_grace = END_GRACE
         self._lock = asyncio.Lock()
         # people whose open session saw no platform live at the last merge (a possible restart)
         self._gone: set[int] = set()
@@ -388,16 +408,28 @@ class Watcher:
                 self._guessing.discard(title)
         asyncio.get_running_loop().create_task(run())
 
+    def grace_for(self, person: Dict[str, Any], waits: Dict[str, Any]) -> float:
+        """Seconds offline before ``person``'s stream ends: their own pick from the website (``waits`` =
+        kv END_WAIT_KEY, minutes, END_WAIT_MIN..END_WAIT_MAX), else ``end_grace`` (END_GRACE_MIN)."""
+        mins = waits.get(str(person["id"])) if isinstance(waits, dict) else None
+        if isinstance(mins, int) and not isinstance(mins, bool) and END_WAIT_MIN <= mins <= END_WAIT_MAX:
+            return mins * 60.0
+        return self.end_grace
+
     async def reconcile(self) -> None:
         async with self._lock:
             now = self.clock()
+            waits = self.store.get(END_WAIT_KEY) or {}     # the talents' own waits, read once a round
             for person in self.store.everyone():
                 try:
-                    await self._one(person, now)
+                    await self._one(person, now, self.grace_for(person, waits))
                 except Exception:
                     log.exception("watcher update for %s failed", person.get("name"))
 
-    async def _one(self, person: Dict[str, Any], now: float) -> None:
+    async def _one(self, person: Dict[str, Any], now: float, grace: Optional[float] = None) -> None:
+        """One person's merge (``reconcile``). ``grace``: seconds offline before their stream ends
+        (``grace_for``; None = end_grace)."""
+        grace = self.end_grace if grace is None else grace
         live_on = self.live_on(person)
         open_s = self.store.open_session(person["id"])
         if live_on:
@@ -428,10 +460,14 @@ class Watcher:
                 return
             started = min([float(i["started_at"]) for i in live_on.values() if i.get("started_at")] or [now])
             last = self.store.last_session(person["id"])
-            if last and last.get("ended_at") is not None and started < float(last["ended_at"]):
+            if last and last.get("ended_at") is not None and started < float(last["ended_at"]) + RESTART_GRACE:
                 # the platform says this stream began before the last one "ended": it never did end
-                # (missed while the bot was down / a platform hadn't been checked yet). Reopen it.
+                # (missed while the bot was down / a platform hadn't been checked yet). Or it began within
+                # RESTART_GRACE after that end: OBS came back after the (END_GRACE) end, one restart.
+                # Either way, reopen it; on_change edits its "was live" card back to live.
                 fields.update(ended_at=None, vod_url="", vod_thumb="")
+                if started >= float(last["ended_at"]):
+                    fields["restarts"] = int(last.get("restarts") or 0) + 1
                 self.store.update_session(last["id"], **fields)
                 games.track(self.store, last["id"], person["id"], game, now)
                 if self.on_change:
@@ -445,8 +481,8 @@ class Watcher:
                 channel, message = await self.on_start(person, session, live_on)
                 if message:
                     self.store.update_session(sid, post_channel=str(channel), post_message=str(message))
-        elif open_s and (now - float(open_s["last_seen"]) < RESTART_GRACE
-                         or not self._all_checked_since(person, float(open_s["last_seen"]))):
+        elif open_s and (now - float(open_s["last_seen"]) < min(grace, RESTART_GRACE)
+                         or not self._may_end(person, open_s)):
             self._gone.add(person["id"])        # offline for now; a comeback counts as a restart
         elif open_s:
             self._gone.discard(person["id"])
@@ -457,9 +493,25 @@ class Watcher:
             if self.on_end:
                 await self.on_end(person, {**open_s, **ended})
 
-    def _all_checked_since(self, person: Dict[str, Any], since: float) -> bool:
-        """Has every platform this person streams on (with a working checker) answered after ``since``?"""
+    def _may_end(self, person: Dict[str, Any], session: Dict[str, Any]) -> bool:
+        """``_one``: may this open session end yet? Every platform (with a working checker) it was live on
+        at its last sighting must have answered after that sighting, and so must every platform of the
+        person's that hasn't answered once since this watcher started (after a restart the session's
+        platform list may be only what the first platform to answer said). A platform the stream wasn't
+        on and that has answered before is not waited for: it would have reopened the stream if live."""
+        try:
+            on = set(json.loads(session.get("platforms") or "[]"))
+        except (TypeError, ValueError):
+            on = set()
+        on |= {a["platform"] for a in person.get("accounts") or [] if a["platform"] not in self.last_check}
+        return self._all_checked_since(person, float(session["last_seen"]), on)
+
+    def _all_checked_since(self, person: Dict[str, Any], since: float, only: Optional[set] = None) -> bool:
+        """Has every platform this person streams on (with a working checker) answered after ``since``?
+        ``only``: just these platforms (``_may_end``); None = all of them (``owner_live``)."""
         for a in person.get("accounts") or []:
+            if only is not None and a["platform"] not in only:
+                continue
             c = self.checkers.get(a["platform"])
             if c is not None and getattr(c, "ready", True) and self.last_check.get(a["platform"], 0) <= since:
                 return False

@@ -73,6 +73,9 @@ class Settings:
     twitch_every: int = 120
     youtube_every: int = 600
     kick_every: int = 180
+    # END_GRACE_MIN: minutes offline on every platform before a stream counts as ended (flavrpromo/watcher.py
+    # Watcher.end_grace; 1-15, default 5). A comeback within 15 min of the end is still the same stream.
+    end_grace_min: int = 5
     # The owner's DMs (flavrpromo/pings.py: friends going live, calendar changes, share text)
     timezone: str = "America/New_York"
     quiet_hours: tuple[int, int] = (3, 11)
@@ -143,6 +146,7 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         twitch_every=max(60, _int(env, "TWITCH_EVERY_SEC", 120)),
         youtube_every=max(300, _int(env, "YOUTUBE_EVERY_SEC", 600)),
         kick_every=max(120, _int(env, "KICK_EVERY_SEC", 180)),
+        end_grace_min=min(15, max(1, _int(env, "END_GRACE_MIN", 5))),
         timezone=g("TZ", "America/New_York"),
         quiet_hours=_hours(g("QUIET_HOURS"), (3, 11)),
         calendar_preview_hour=_int(env, "CALENDAR_PREVIEW_HOUR", 10) % 24,
@@ -179,7 +183,7 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
 ENV_NAMES = (
     "DISCORD_TOKEN", "OWNER_ID", "GUILD_ID", "LISTEN_HOST", "LISTEN_PORT", "WEB_ADDRESS",
     "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "YOUTUBE_API_KEY", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
-    "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC", "TZ", "QUIET_HOURS",
+    "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC", "END_GRACE_MIN", "TZ", "QUIET_HOURS",
     "KOBOLD_URL", "KOBOLD_KEY", "CALENDAR_PREVIEW_HOUR", "CHROMIUM_PATH",
     "PROMO_WEEKLY_LIMIT", "PROMO_WAIT_HOURS",
     "BACKUP_PASSPHRASE", "BACKUP_HOUR", "BACKUP_KEEP",

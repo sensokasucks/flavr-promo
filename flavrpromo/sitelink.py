@@ -62,7 +62,8 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
 Who may make which change (``EditApplier.check``), the same rules as the website:
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
                                (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture, scheme)
-  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS),
+  talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS,
+                end_wait = minutes offline before their stream ends, 0 = the bot's END_GRACE_MIN),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
   promo_hide                   the owner or Manage Server in a server that follows them
@@ -147,6 +148,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
 from .store import Store
+from .watcher import END_WAIT_KEY, END_WAIT_MAX, END_WAIT_MIN    # each talent's own stream-end wait (talent_update "end_wait")
 
 log = logging.getLogger("flavrpromo.sitelink")
 
@@ -666,12 +668,15 @@ def group_kind(key: str) -> str:
 
 
 def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Optional[float] = None,
-                   auto: Optional[AutoPictures] = None) -> Dict[str, Any]:
+                   auto: Optional[AutoPictures] = None, end_default: int = 5) -> Dict[str, Any]:
     """Everything the website shows, in its push format (top of this file). ``test_server``: the
     TEST stack's own server (GUILD_ID with TEST_MODE), shown with a TEST tag; 0 = none. ``tz``: the
     bot's TZ setting (sent as "tz", and the zone the weekly /friend schedule times are in).
-    ``auto``: the automatic pictures (avatar, thumbnails, wrap pictures, week boards; None = none)."""
+    ``auto``: the automatic pictures (avatar, thumbnails, wrap pictures, week boards; None = none).
+    ``end_default``: END_GRACE_MIN, sent as "end_wait_default" so My page can say what "the bot's
+    default" is; each talent's own pick goes as "end_wait" (0 = that default; kv END_WAIT_KEY)."""
     now = time.time() if now is None else now
+    waits = store.get(END_WAIT_KEY) or {}
     facts = _facts(store, now, tz, auto)
     gm = GroupMap(store)
     servers = [{"id": str(sid), "name": name, "test": bool(test_server) and sid == test_server}
@@ -716,6 +721,8 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "main_platform": p.get("main_platform") or "", "links": _json_list(p.get("links")),
                         # the website's Fact file as it sent it ({} before the first save; FACT_LIMITS)
                         "facts": _json_dict(p.get("facts")),
+                        # minutes offline before their stream ends, their own pick (0 = end_wait_default)
+                        "end_wait": int(waits.get(str(p["id"])) or 0) if isinstance(waits, dict) else 0,
                         "channels": channels, **f, "promos": promos,
                         "picture": p.get("picture") or "", "banner": p.get("banner") or "",
                         "schedule_picture": p.get("schedule_pic") or "",
@@ -725,6 +732,7 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         # their own yes to community streams on the website (``_community``)
                         "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes})
     return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
+            "end_wait_default": int(end_default),
             "edits_through": int(store.get("site_edits_through") or 0)}
 
 
@@ -984,6 +992,12 @@ class EditApplier:
         if "signoffs" in data:
             lines = self._signoffs(data["signoffs"])
         facts = self._facts(data["facts"]) if "facts" in data else None     # the Fact file (FACT_LIMITS)
+        # their own stream-end wait (Sen 2026-12-15): 0 = the bot's default, else END_WAIT_MIN..END_WAIT_MAX
+        # minutes; kept in kv END_WAIT_KEY for the watcher (flavrpromo/watcher.py ``grace_for``)
+        wait = data.get("end_wait") if "end_wait" in data else None
+        if "end_wait" in data and (isinstance(wait, bool) or not isinstance(wait, int)
+                                   or not (wait == 0 or END_WAIT_MIN <= wait <= END_WAIT_MAX)):
+            raise Refused("not understood")
         self.store.set_profile(person["id"], tagline=tagline, bio=bio)
         if facts is not None:
             self.store.set_facts(person["id"], facts)
@@ -995,6 +1009,13 @@ class EditApplier:
             self.store.set_links(person["id"], links)
         if lines is not None:
             self.store.signoffs_replace(person["id"], lines)
+        if wait is not None:
+            waits = dict(self.store.get(END_WAIT_KEY) or {})
+            if wait:
+                waits[str(person["id"])] = wait
+            else:
+                waits.pop(str(person["id"]), None)
+            self.store.put(END_WAIT_KEY, waits)
 
     async def _talent_picture(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
         """A picture uploaded (or removed) on the website: only the name is saved here; the file is
@@ -1730,7 +1751,8 @@ class SiteLink:
             if self.boards is not None:
                 await self._boards()
         snap = build_snapshot(self.store, self.settings.guild_id if self.settings.test_mode else 0,
-                              tz=getattr(self.settings, "timezone", ""), auto=self.auto)
+                              tz=getattr(self.settings, "timezone", ""), auto=self.auto,
+                              end_default=int(getattr(self.settings, "end_grace_min", 5)))
         text = json.dumps(snap, sort_keys=True)
         pushed = 0
         missing: List[str] = []

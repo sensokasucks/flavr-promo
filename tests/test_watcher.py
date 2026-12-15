@@ -5,7 +5,7 @@ import json
 from flavrpromo.bot import parse_import
 from flavrpromo.platforms.youtube import parse_feed
 from flavrpromo.store import Store
-from flavrpromo.watcher import RESTART_GRACE, Watcher, main_platform
+from flavrpromo.watcher import END_GRACE, RESTART_GRACE, Watcher, main_platform
 
 
 class FakeChecker:
@@ -71,19 +71,19 @@ async def test_restart_inside_grace_and_end_after():
     ch["twitch"].now = {"sensoka": live()}
     await w.check("twitch")
     ch["twitch"].now = {}
-    clock["t"] += 300
+    clock["t"] += 120
     await w.check("twitch")
-    assert [e[0] for e in log] == ["start"]                     # not over yet
-    clock["t"] += 300
+    assert [e[0] for e in log] == ["start"]                     # not over yet (inside END_GRACE)
+    clock["t"] += 120
     ch["twitch"].now = {"sensoka": live()}
-    await w.check("twitch")                                     # back within 15 min: a restart
+    await w.check("twitch")                                     # back before the end: a restart
     assert log[-1][0] == "change" and log[-1][3] == 1
     ch["twitch"].now = {}
     clock["t"] += 120
     await w.check("twitch")
     clock["t"] += RESTART_GRACE
     await w.check("twitch")
-    assert log[-1] == ("end", "Sensoka", 10_600.0)              # ended at the last sighting
+    assert log[-1] == ("end", "Sensoka", 10_240.0)              # ended at the last sighting
     clock["t"] += 60
     ch["twitch"].now = {"sensoka": live(started=clock["t"])}   # a new stream has its own, later start time
     await w.check("twitch")                                     # later: a new stream
@@ -163,3 +163,88 @@ async def test_reopen_and_merge_overlapping_sessions():
     ch["youtube"].now = {"luluteala": live(started=9_900.0, url="yt")}
     await w.check("youtube")
     assert len(store.live_now()) == 1 and log[-1][0] == "change"
+
+
+async def test_end_comes_after_end_grace_not_restart_grace():
+    """Sen 2026-12-15: ends took a long while to show. Offline END_GRACE (5 min) = ended."""
+    store, ch, clock, w, log = setup()
+    ch["twitch"].now = {"sensoka": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += END_GRACE - 60
+    await w.check("twitch")
+    assert [e[0] for e in log] == ["start"]
+    clock["t"] += 60
+    await w.check("twitch")
+    assert log[-1] == ("end", "Sensoka", 10_000.0)
+    # END_GRACE_MIN can make it longer (flavrpromo/__main__.py sets end_grace)
+    store2, ch2, clock2, w2, log2 = setup()
+    w2.end_grace = 10 * 60.0
+    ch2["twitch"].now = {"sensoka": live()}
+    await w2.check("twitch")
+    ch2["twitch"].now = {}
+    clock2["t"] += END_GRACE
+    await w2.check("twitch")
+    assert [e[0] for e in log2] == ["start"]
+
+
+async def test_comeback_after_a_quick_end_reopens_with_a_restart():
+    store, ch, clock, w, log = setup()
+    ch["twitch"].now = {"sensoka": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += END_GRACE
+    await w.check("twitch")
+    assert log[-1][0] == "end"
+    clock["t"] += 4 * 60                                        # OBS back 9 min after the last sighting
+    ch["twitch"].now = {"sensoka": live(started=clock["t"] - 30)}
+    await w.check("twitch")
+    assert log[-1][0] == "change" and log[-1][3] == 1           # same card, one restart
+    rows = store.live_now()
+    assert len(rows) == 1 and rows[0]["started_at"] == 9_900.0 and rows[0]["ended_at"] is None
+
+
+async def test_twitch_only_stream_does_not_wait_for_youtube():
+    """Lulu has YouTube and Twitch but streamed only on Twitch: the end doesn't wait for the next
+    YouTube check (YouTube is asked every 10 min), once YouTube has answered since the start."""
+    store, ch, clock, w, log = setup()
+    await w.check("youtube")                                    # YouTube answered (not live there)
+    ch["twitch"].now = {"luluteala": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += END_GRACE
+    await w.check("twitch")
+    assert log[-1] == ("end", "Lulu", 10_000.0)
+
+
+async def test_a_platform_not_asked_since_start_is_still_waited_for():
+    """After a restart the session may show only Twitch (it answered first); YouTube, never asked yet
+    by this watcher, must answer before the stream can end."""
+    store, ch, clock, w, log = setup()
+    ch["twitch"].now = {"luluteala": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += END_GRACE * 2
+    await w.check("twitch")
+    assert [e[0] for e in log] == ["start"]
+    await w.check("youtube")
+    assert log[-1][0] == "end"
+
+
+async def test_a_talent_can_wait_longer_than_the_default():
+    """Their own pick from the website (kv END_WAIT_KEY, minutes) wins over end_grace."""
+    from flavrpromo.watcher import END_WAIT_KEY
+    store, ch, clock, w, log = setup()
+    sen = store.person("Sensoka")["id"]
+    store.put(END_WAIT_KEY, {str(sen): 12})
+    ch["twitch"].now = {"sensoka": live()}
+    await w.check("twitch")
+    ch["twitch"].now = {}
+    clock["t"] += 11 * 60
+    await w.check("twitch")
+    assert [e[0] for e in log] == ["start"]
+    clock["t"] += 60
+    await w.check("twitch")
+    assert log[-1] == ("end", "Sensoka", 10_000.0)
+    store.put(END_WAIT_KEY, {str(sen): 99})                 # out of range: the default again
+    assert w.grace_for({"id": sen}, store.get(END_WAIT_KEY)) == w.end_grace

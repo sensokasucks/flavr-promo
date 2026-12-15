@@ -119,6 +119,7 @@ async def main() -> int:
 
         if role == "all":
             watcher = Watcher(store, checkers, every)
+            watcher.end_grace = s.end_grace_min * 60.0      # END_GRACE_MIN: offline this long = ended
         else:
             # the Discord container: the watcher's answers come from what the Data container wrote
             watcher = link.RemoteWatcher(store, checkers, link.Jobs(store))
@@ -291,6 +292,7 @@ async def run_data(s, store: Store, checkers, every, game_info: GameInfo) -> int
     one-container bot does by calling the bot directly goes into the database for the Discord container
     to act on (flavrpromo/link.py). Runs until the container stops."""
     watcher = Watcher(store, checkers, every)
+    watcher.end_grace = s.end_grace_min * 60.0          # END_GRACE_MIN: offline this long = ended
     events = link.EventWriter(store)
     watcher.guess_game = game_info.guess     # YouTube titles → game (games.py detect_how "igdb")
     watcher.on_start, watcher.on_change = events.on_start, events.on_change
