@@ -206,8 +206,9 @@ class Watcher:
         return new
 
     async def refresh_schedules(self) -> None:
-        """Twitch schedules of everyone followed (YouTube's come with each YouTube check), and their
-        Twitch uploads and highlights for the reviews."""
+        """Twitch schedules of everyone followed (YouTube's come with each YouTube check), their
+        Twitch uploads and highlights for the reviews, and their top clips of the week for the website
+        (flavrpromo/clips.py)."""
         tw = self.checkers.get("twitch")
         if not tw or not getattr(tw, "ready", True) or not hasattr(tw, "schedule"):
             return
@@ -227,6 +228,12 @@ class Watcher:
                           url=s.get("url") or f"https://twitch.tv/{a['handle'].lstrip('@')}")
                      for s in segs if s.get("at")]
             await self._save_scheduled(a["person_id"], "twitch", items)
+        # the website's "Top clips this week" (Sen 2026-12-16, flavrpromo/clips.py): one Get Clips call per account
+        try:
+            from . import clips
+            await clips.refresh(self.store, tw, self.clock())
+        except Exception:
+            log.exception("Twitch clips refresh failed")
 
     async def run_schedules(self) -> None:
         """Background task (flavrpromo/__main__.py): refresh_schedules every SCHEDULE_EVERY."""

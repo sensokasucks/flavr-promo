@@ -95,6 +95,9 @@ Rules
   `EditApplier._facts` (`sitelink.FACT_LIMITS` = vtuberhq-site `sitedata.FACT_LIMITS`), kept in people.facts, pushed back.
   Its `pronoun` (she / he / they / "", `sitelink.PRONOUNS`, Sen 2026-12-15) is for the hosts only: `kobold.pronoun_note`
   adds it to every KoboldCpp request for the people named; never post or push it anywhere public.
+  Top clips of the week (Sen 2026-12-16, website feature "clips", `flavrpromo/clips.py`): the data half asks Twitch's
+  Get Clips once per Twitch account with the schedules (`watcher.refresh_schedules`), keeps them in kv `site_clips`;
+  talents carry "clips" in the push (thumbs = automatic pictures). `clips.MAX_CLIPS` / `DAYS` = vtuberhq-site clips.py.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
   Fan Discord card (Sen 2026-12-16, website feature "fancard", docs/SITE_LINK.md): the website lists invite codes in
