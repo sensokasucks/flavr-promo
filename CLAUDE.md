@@ -97,6 +97,9 @@ Rules
   adds it to every KoboldCpp request for the people named; never post or push it anywhere public.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
+  Fan Discord card (Sen 2026-12-16, website feature "fancard", docs/SITE_LINK.md): the website lists invite codes in
+  its edits answer (`invites`); `SiteLink._invite_lookups` asks Discord (official `fetch_invite`) a few a round
+  (`INVITE_LOOKUPS_PER_ROUND`, every `INVITE_EVERY`) and pushes name / counts / ok / icon (automatic picture kind "guild").
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive"
   (wiki, edits, pictures, and since the website's writer role: articles, writers; a new kind goes in

@@ -234,6 +234,22 @@ ARCHIVE_BATCHES = 20         # archive answers per round at most (the website se
 RETURN_BATCH = 100           # wiki versions per send-back request (the website's sync.RETURN_BATCH)
 
 
+# --- fan Discord card (website feature "fancard", vtuberhq-site thread 3, Sen 2026-12-16; docs/SITE_LINK.md
+# "Discord invites"). The website lists the invite codes it shows in its edits answer ("invites"); the Discord
+# half looks each up with Discord's public invite look-up (with counts, discord.py fetch_invite) at most once per
+# INVITE_EVERY and sends name, counts, "ok" and the server picture (an automatic picture, kind "guild") in the
+# push ("invites"). The website itself never contacts Discord. Keep the fields in step with vtuberhq-site
+# fancard.clean_invites and docs/SYNC.md "invites". ---
+INVITES_KEY = "site_invites"            # kv {code: {"name", "members", "online", "ok", "checked", "icon_url"}}; shared ("site_")
+INVITE_CODES_KEY = "site_invite_codes"  # kv [codes] the website's newest edits answer listed (what the push covers)
+INVITE_EVERY = 6 * 3600                 # seconds between two look-ups of the same invite
+INVITE_RETRY = 3600                     # seconds before a look-up that failed (network, rate limit) is tried again
+INVITE_LOOKUPS_PER_ROUND = 5            # look-ups per round at most (Discord rate-limits invite look-ups)
+INVITE_CODE_RE = re.compile(r"^[A-Za-z0-9-]{2,32}$")      # = vtuberhq-site fancard.CODE_RE
+MAX_INVITES = 200                       # = vtuberhq-site fancard.MAX_INVITES
+# --- end fan Discord card ---
+
+
 def signature(key: str, stamp: str, method: str, path_qs: str, body: bytes) -> str:
     """The X-VHQ-Signature value; the same function as vtuberhq/sync.py ``signature`` on the website."""
     msg = f"{stamp}\n{method.upper()}\n{path_qs}\n".encode() + body
@@ -740,7 +756,26 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes})
     return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
             "end_wait_default": int(end_default),
+            # fan Discord card (website feature "fancard"): what the invite look-ups found (``_invites``)
+            "invites": _invites(store, auto),
             "edits_through": int(store.get("site_edits_through") or 0)}
+
+
+def _invites(store: Store, auto: Optional[AutoPictures]) -> Dict[str, Dict[str, Any]]:
+    """The push's "invites": for each code the website listed last (kv INVITE_CODES_KEY) that was looked up
+    (kv INVITES_KEY), {"name", "members", "online", "ok", "checked", "icon"}; "icon" = the server picture's
+    automatic picture name once its file is here ("" before: ``AutoPictures.use`` puts it on ``wanted``)."""
+    rows = store.get(INVITES_KEY) or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for code in (store.get(INVITE_CODES_KEY) or [])[:MAX_INVITES]:
+        r = rows.get(code) if isinstance(rows, dict) else None
+        if not isinstance(r, dict) or not r.get("checked"):
+            continue
+        icon_url = r.get("icon_url") or ""
+        out[code] = {"name": str(r.get("name") or "")[:100], "members": int(r.get("members") or 0),
+                     "online": int(r.get("online") or 0), "ok": bool(r.get("ok")), "checked": int(r["checked"]),
+                     "icon": auto.use("guild:" + icon_url, icon_url) if auto is not None and icon_url and r.get("ok") else ""}
+    return out
 
 
 # ── checking and saving the website's changes ─────────────────────────
@@ -1666,6 +1701,9 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
     for g in snap.get("groups", []):
         if g.get("board") and PICTURE_NAME_RE.match(g["board"].get("picture") or ""):
             out[g["board"]["picture"]] = "board"
+    for v in (snap.get("invites") or {}).values():      # fan Discord card: the server pictures (website kind "guild")
+        if PICTURE_NAME_RE.match(v.get("icon") or ""):
+            out[v["icon"]] = "guild"
     return out
 
 
@@ -1677,8 +1715,12 @@ class SiteLink:
     def __init__(self, settings: Any, store: Store, applier: EditApplier, http: Any = None,
                  copies: Optional[PictureCopies] = None, archive: Any = None,
                  auto: Optional[AutoPictures] = None, images: Any = None, boards: Any = None,
-                 game_info: Any = None):
+                 game_info: Any = None, invite_lookup: Any = None):
         self.settings, self.store, self.applier = settings, store, applier
+        # fan Discord card (website feature "fancard"): async code -> {"name", "members", "online", "icon_url"}, or
+        # None when Discord says the invite doesn't exist (any exception = try again later). __main__ passes one
+        # made from the bot's own discord.py client (fetch_invite); None = no look-ups (tests, no Discord)
+        self.invite_lookup = invite_lookup
         # gameinfo.GameInfo (IGDB): ``_game_lookups`` asks it about the website's games it knows nothing
         # of yet (link, genres, cover); None = only what it already kept is sent
         self.game_info = game_info
@@ -1755,6 +1797,8 @@ class SiteLink:
                 self.store.put("site_edits_through", through)
             await self._call("POST", "/api/sync/edits/ack", {"done": done, "refused": refused,
                                                             "forgotten": forgotten})
+        self._note_invites(got.get("invites") if isinstance(got, dict) else None)
+        await self._invite_lookups()             # fan Discord card: before the push, so it carries the results
         if self.auto is not None:
             self.auto.wanted = {}
             if self.boards is not None:
@@ -1784,6 +1828,47 @@ class SiteLink:
             status["pushed"] = self._last_push
         self.store.put("site_status", status)
         return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    def _note_invites(self, codes: Any) -> None:
+        """Keep the invite codes the website's edits answer listed (kv INVITE_CODES_KEY); a website without
+        feature "fancard" sends none, and then nothing is looked up or pushed. Codes are checked here too."""
+        clean = sorted({c for c in (codes if isinstance(codes, list) else []) if isinstance(c, str)
+                        and INVITE_CODE_RE.match(c)})[:MAX_INVITES]
+        if clean != (self.store.get(INVITE_CODES_KEY) or []):
+            self.store.put(INVITE_CODES_KEY, clean)
+
+    async def _invite_lookups(self, now: Optional[float] = None) -> int:
+        """Look up the listed invites that are due (never looked up, or older than INVITE_EVERY; a failed try
+        waits INVITE_RETRY), at most INVITE_LOOKUPS_PER_ROUND a round, oldest first. Rows of codes the website
+        no longer lists are dropped. Returns how many were asked."""
+        if self.invite_lookup is None:
+            return 0
+        now = time.time() if now is None else now
+        codes = self.store.get(INVITE_CODES_KEY) or []
+        rows = {c: r for c, r in (self.store.get(INVITES_KEY) or {}).items() if c in codes}
+        due = [c for c in codes if now - float((rows.get(c) or {}).get("tried") or 0) >= INVITE_RETRY
+               and now - float((rows.get(c) or {}).get("checked") or 0) >= INVITE_EVERY]
+        due.sort(key=lambda c: float((rows.get(c) or {}).get("checked") or 0))
+        asked = 0
+        for code in due[:INVITE_LOOKUPS_PER_ROUND]:
+            asked += 1
+            row = dict(rows.get(code) or {})
+            row["tried"] = now
+            try:
+                found = await self.invite_lookup(code)
+            except Exception as err:            # network, rate limit: keep what we had, try again later
+                log.info("Discord invite look-up for the website (%s) failed: %s", code, err)
+                rows[code] = row
+                continue
+            if found is None:
+                row.update({"ok": False, "checked": now})
+            else:
+                row.update({"ok": True, "checked": now, "name": str(found.get("name") or "")[:100],
+                            "members": int(found.get("members") or 0), "online": int(found.get("online") or 0),
+                            "icon_url": str(found.get("icon_url") or "")})
+            rows[code] = row
+        self.store.put(INVITES_KEY, rows)
+        return asked
 
     def _forget(self, ids: Any) -> List[str]:
         """The website's "forget" list (people who pressed "Delete my sign-in data" there; vtuberhq-site

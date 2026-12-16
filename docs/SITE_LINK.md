@@ -276,3 +276,18 @@ followed, its upcoming streams go, past ones stay); a row without an id that mat
 keeps it. `Store.set_accounts` saves it all in one transaction, so a channel someone else has refuses the
 whole edit. Who: the talent (Discord or their email sign-in), the owner, or a manager of their server, but a
 manager only while ONE server follows them (the same rule as `bot.SHARED_FACTS`).
+
+## Fan Discord card: invite look-ups (Sen 2026-12-16)
+
+The website's feature `fancard` shows a talent's or group's own fan Discord as a card with the server's
+name, picture and member counts. The website never contacts Discord, so the bot looks the invites up:
+
+- The website's edits answer (`GET /api/sync/edits`) carries `"invites": [codes]`, every invite code a group
+  or talent set on the site. `SiteLink._note_invites` keeps them in kv `site_invite_codes` (bad codes dropped).
+- Each round `SiteLink._invite_lookups` asks Discord (`bot.fetch_invite(code, with_counts=True)`, the
+  `_invite_lookup` helper in `__main__.py`) about at most `INVITE_LOOKUPS_PER_ROUND` codes that are due: never
+  looked up or older than `INVITE_EVERY` (6 h); a failed try (network, rate limit) waits `INVITE_RETRY` (1 h).
+  An invite Discord says is gone is saved as `ok: false`, and the website hides the card.
+- The push's `invites` = `{code: {name, members, online, ok, checked, icon}}`; `icon` is an automatic picture
+  of kind `guild` (the server picture, 128 px). Format = vtuberhq-site docs/SYNC.md.
+- A website without `fancard` sends no list: nothing is asked and `invites` is pushed empty.

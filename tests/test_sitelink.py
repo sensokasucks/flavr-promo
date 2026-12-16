@@ -5,7 +5,7 @@ import json
 import time
 
 from flavrpromo import groups, merch
-from flavrpromo.sitelink import (AutoPictures, EditApplier, Refused, SiteLink, auto_in_use, build_snapshot,
+from flavrpromo.sitelink import (INVITE_LOOKUPS_PER_ROUND, AutoPictures, EditApplier, Refused, SiteLink, auto_in_use, build_snapshot,
                                  pictures_in_use, signature, site_key)
 from flavrpromo.store import Store
 
@@ -151,8 +151,9 @@ def test_hidden_merch_shows_nowhere():
 class FakeSite:
     """A stand-in website: checks each request's signature like vtuberhq/sync.py and remembers pushes."""
 
-    def __init__(self, key, edits):
+    def __init__(self, key, edits, invites=None):
         self.key, self.edits, self.pushes, self.acks = key, edits, [], []
+        self.invites = invites                  # fan Discord card codes the edits answer lists (None = older website)
 
     def request(self, method, url, data=None, headers=None):
         site = self
@@ -166,7 +167,10 @@ class FakeSite:
 
             async def text(self):
                 if path == "/api/sync/edits":
-                    return json.dumps({"edits": site.edits})
+                    got = {"edits": site.edits}
+                    if site.invites is not None:
+                        got["invites"] = site.invites
+                    return json.dumps(got)
                 if path == "/api/sync/edits/ack":
                     site.acks.append(json.loads(body))
                 else:
@@ -201,6 +205,71 @@ async def test_one_round_pulls_checks_acks_and_pushes():
     site.edits = []
     assert (await link.tick())["pushed"] == 0          # nothing changed: nothing sent
     assert s.get("site_status")["talents"] == 2
+
+
+# ── fan Discord card (2026-12-16, website feature "fancard") ─────────
+def _settings():
+    return type("S", (), {"site_url": "https://example.test", "site_sync_key": "k" * 40,
+                          "site_access_id": "id.access", "site_access_secret": "secret",
+                          "site_every": 60, "test_mode": False, "guild_id": HOME})()
+
+
+async def test_invites_the_website_lists_are_looked_up_and_pushed():
+    """The edits answer lists invite codes; each is looked up (at most a few a round) and the push carries
+    the server's name, counts and ok; a dead invite (None) is pushed as ok false; bad codes are dropped."""
+    s, mochi, kuro = world()
+    asked = []
+
+    async def lookup(code):
+        asked.append(code)
+        if code == "gone":
+            return None
+        return {"name": "Mochi Club", "members": 120, "online": 30, "icon_url": ""}
+
+    site = FakeSite("k" * 40, [], invites=["mochiclub", "gone", "bad code!", 7])
+    link = SiteLink(_settings(), s, EditApplier(s, OWNER, manages_other_only), http=site, invite_lookup=lookup)
+    await link.tick()
+    assert sorted(asked) == ["gone", "mochiclub"]
+    inv = site.pushes[-1]["invites"]
+    assert inv["mochiclub"]["name"] == "Mochi Club" and inv["mochiclub"]["members"] == 120 and inv["mochiclub"]["ok"]
+    assert inv["gone"]["ok"] is False and "bad code!" not in inv
+    asked.clear()
+    await link.tick()
+    assert asked == []                                       # checked moments ago: not asked again
+
+
+async def test_invite_lookups_are_rate_limited_and_retry_after_errors():
+    s, mochi, kuro = world()
+    calls = []
+
+    async def lookup(code):
+        calls.append(code)
+        raise RuntimeError("rate limited")
+
+    T0 = 1796300000.0
+    codes = ["c%02d" % i for i in range(INVITE_LOOKUPS_PER_ROUND + 3)]
+    link = SiteLink(_settings(), s, EditApplier(s, OWNER, manages_other_only), http=FakeSite("k" * 40, []),
+                    invite_lookup=lookup)
+    link._note_invites(codes)
+    assert await link._invite_lookups(now=T0) == INVITE_LOOKUPS_PER_ROUND
+    assert len(calls) == INVITE_LOOKUPS_PER_ROUND
+    assert build_snapshot(s)["invites"] == {}                # failed tries are never pushed as an answer
+    assert await link._invite_lookups(now=T0 + 60) == 3   # the rest; the failed ones wait INVITE_RETRY
+    link._note_invites([])
+    await link._invite_lookups(now=T0 + 5000)
+    assert s.get("site_invites") == {}                       # codes the website no longer lists are dropped
+
+
+async def test_older_website_without_invites_asks_nothing():
+    s, mochi, kuro = world()
+
+    async def lookup(code):
+        raise AssertionError("must not be asked")
+
+    site = FakeSite("k" * 40, [])
+    link = SiteLink(_settings(), s, EditApplier(s, OWNER, manages_other_only), http=site, invite_lookup=lookup)
+    await link.tick()
+    assert site.pushes[-1]["invites"] == {}
 
 
 # ── the talent page facts (2026-12-03, the website's public pages) ─────

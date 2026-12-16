@@ -48,6 +48,24 @@ log = logging.getLogger("flavrpromo")
 DB_NAME = "flavr_promo.db"          # in DATA_DIR (/data in Docker, a named volume)
 
 
+
+def _invite_lookup(bot: discord.Client):
+    """The fan Discord card's invite look-up for sitelink.SiteLink (website feature "fancard", Sen 2026-12-16):
+    Discord's public invite look-up with counts (discord.py fetch_invite, the official API, through the bot's own
+    client and its rate-limit handling). Returns {"name", "members", "online", "icon_url"}, or None when Discord
+    says the invite doesn't exist or expired (the website then hides the card)."""
+    async def lookup(code: str):
+        try:
+            inv = await bot.fetch_invite(code, with_counts=True)
+        except discord.NotFound:
+            return None
+        g = inv.guild
+        icon = getattr(g, "icon", None)
+        return {"name": getattr(g, "name", "") or "", "members": inv.approximate_member_count or 0,
+                "online": inv.approximate_presence_count or 0,
+                "icon_url": str(icon.with_size(128).url) if icon is not None else ""}
+    return lookup
+
 async def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     s = config.load()
@@ -238,7 +256,7 @@ async def main() -> int:
                                      archive=SiteArchive(Path(s.data_dir) / "site_archive"),
                                      auto=sitelink.AutoPictures(Path(s.data_dir) / "site_auto"),
                                      images=images, boards=poster,
-                                     game_info=game_info)
+                                     game_info=game_info, invite_lookup=_invite_lookup(bot))
             tasks.append(asyncio.create_task(after_ready(site.run), name="website"))
         elif s.site_url or s.site_sync_key:
             log.warning("Website link off: SITE_URL and SITE_SYNC_KEY both need a value (docs/SITE_LINK.md).")
