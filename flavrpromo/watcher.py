@@ -55,6 +55,9 @@ What happens on a change is the bot's business (flavrpromo/bot.py ``LivePoster``
 posts in the person's group channel and returns where, ``on_change`` edits it when the
 platforms, title or game change (games of one stream: flavrpromo/games.py), ``on_end`` edits it to "was live" with the length and VOD. Sessions
 are kept in the database (flavrpromo/store.py), which later rounds use for the weekly calendar.
+
+People the website put on a break or graduated (flavrpromo/talent_status.py ``paused_ids``, Sen 2026-12-16) are
+left out of every check, look-up, schedule and back-fill until their status is "active" again.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import games
 from .store import PLATFORMS, Store
+from .talent_status import paused_ids    # website status (thread 2): hiatus / graduated people are not checked
 
 log = logging.getLogger("flavrpromo.watcher")
 # seconds: a stream that comes back this soon after it ended (its platform start time) is the same
@@ -138,7 +142,8 @@ class Watcher:
     async def resolve_missing(self, platform: str) -> None:
         """Look up platform ids for accounts added without one (a new /friend add, or a failed look-up)."""
         checker = self.checkers.get(platform)
-        todo = [a for a in self.store.accounts(platform) if not a["platform_id"]]
+        paused = paused_ids(self.store)      # on a break / graduated on the website: not looked up
+        todo = [a for a in self.store.accounts(platform) if not a["platform_id"] and a["person_id"] not in paused]
         if not checker or not todo:
             return
         found = await checker.resolve([a["handle"] for a in todo])
@@ -154,7 +159,8 @@ class Watcher:
             return
         try:
             await self.resolve_missing(platform)
-            accounts = [a for a in self.store.accounts(platform) if a["platform_id"]]
+            paused = paused_ids(self.store)  # on a break / graduated on the website: not checked
+            accounts = [a for a in self.store.accounts(platform) if a["platform_id"] and a["person_id"] not in paused]
             self.seen[platform] = await checker.live(accounts) if accounts else {}
             self.last_check[platform] = self.clock()
             self.errors.pop(platform, None)
@@ -206,12 +212,14 @@ class Watcher:
         return new
 
     async def refresh_schedules(self) -> None:
-        """Twitch schedules of everyone followed (YouTube's come with each YouTube check), and their
-        Twitch uploads and highlights for the reviews."""
+        """Twitch schedules of everyone followed (YouTube's come with each YouTube check), their
+        Twitch uploads and highlights for the reviews, and their top clips of the week for the website
+        (flavrpromo/clips.py)."""
         tw = self.checkers.get("twitch")
         if not tw or not getattr(tw, "ready", True) or not hasattr(tw, "schedule"):
             return
-        for a in [a for a in self.store.accounts("twitch") if a["platform_id"]]:
+        paused = paused_ids(self.store)      # on a break / graduated on the website: no schedule look-ups
+        for a in [a for a in self.store.accounts("twitch") if a["platform_id"] and a["person_id"] not in paused]:
             if hasattr(tw, "recent_uploads"):
                 try:
                     found = await tw.recent_uploads(a["platform_id"], self.clock() - 8 * 86400)
@@ -227,6 +235,12 @@ class Watcher:
                           url=s.get("url") or f"https://twitch.tv/{a['handle'].lstrip('@')}")
                      for s in segs if s.get("at")]
             await self._save_scheduled(a["person_id"], "twitch", items)
+        # the website's "Top clips this week" (Sen 2026-12-16, flavrpromo/clips.py): one Get Clips call per account
+        try:
+            from . import clips
+            await clips.refresh(self.store, tw, self.clock())
+        except Exception:
+            log.exception("Twitch clips refresh failed")
 
     async def run_schedules(self) -> None:
         """Background task (flavrpromo/__main__.py): refresh_schedules every SCHEDULE_EVERY."""
@@ -291,7 +305,10 @@ class Watcher:
         added = filled = 0
         done_key = f"yt_backfill.{int(start)}"      # YouTube look-ups already made for these days
         done = self.store.get(done_key, {}) or {}
+        paused = paused_ids(self.store)      # on a break / graduated on the website: no YouTube look-ups
         for person in self.store.everyone():
+            if person["id"] in paused:
+                continue
             found: List[Dict[str, Any]] = []
             for a in person.get("accounts") or []:
                 c = self.checkers.get(a["platform"])

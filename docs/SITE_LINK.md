@@ -238,6 +238,11 @@ carries:
   talent's email sign-in).
 * `premiere: true` on a planned, live or finished stream that is a YouTube premiere. The Discord week
   board tags those PREMIERE too.
+* `clips` (Sen 2026-12-16, website feature `clips`, `flavrpromo/clips.py`): their most-watched Twitch clips of the
+  last 7 days, up to 6, most viewed first: `{url, title, views, at, length, thumb, by}` (`by` = the clipper's
+  Twitch name, `thumb` an automatic picture, kind `thumb`). The data half asks Twitch's documented Get Clips call
+  once per Twitch account with the schedules (every 6 h, `watcher.refresh_schedules`) and keeps them in kv
+  `site_clips`; nothing is posted in Discord. The website links each clip to Twitch; nothing plays there.
 
 The watcher (data half) reads a series' playlist after its next YouTube check, then every 12 hours:
 `playlists.list` (1 quota unit) to check the playlist belongs to one of the talent's own YouTube channels,
@@ -276,3 +281,35 @@ followed, its upcoming streams go, past ones stay); a row without an id that mat
 keeps it. `Store.set_accounts` saves it all in one transaction, so a channel someone else has refuses the
 whole edit. Who: the talent (Discord or their email sign-in), the owner, or a manager of their server, but a
 manager only while ONE server follows them (the same rule as `bot.SHARED_FACTS`).
+
+## Fan Discord card: invite look-ups (Sen 2026-12-16)
+
+The website's feature `fancard` shows a talent's or group's own fan Discord as a card with the server's
+name, picture and member counts. The website never contacts Discord, so the bot looks the invites up:
+
+- The website's edits answer (`GET /api/sync/edits`) carries `"invites": [codes]`, every invite code a group
+  or talent set on the site. `SiteLink._note_invites` keeps them in kv `site_invite_codes` (bad codes dropped).
+- Each round `SiteLink._invite_lookups` asks Discord (`bot.fetch_invite(code, with_counts=True)`, the
+  `_invite_lookup` helper in `__main__.py`) about at most `INVITE_LOOKUPS_PER_ROUND` codes that are due: never
+  looked up or older than `INVITE_EVERY` (6 h); a failed try (network, rate limit) waits `INVITE_RETRY` (1 h).
+  An invite Discord says is gone is saved as `ok: false`, and the website hides the card.
+- The push's `invites` = `{code: {name, members, online, ok, checked, icon}}`; `icon` is an automatic picture
+  of kind `guild` (the server picture, 128 px). Format = vtuberhq-site docs/SYNC.md.
+- A website without `fancard` sends no list: nothing is asked and `invites` is pushed empty.
+
+## Talent status and the collab web (Sen 2026-12-16, website features "status" and "collabweb")
+
+The website's Status page sends the edit `talent_status` (vtuberhq-site docs/SYNC.md, docs/GROUP_TOOLS.md),
+checked again by `EditApplier._talent_status`:
+
+* `do` = `state` (`active` / `hiatus` / `graduated`, `talent_status.TALENT_STATES`): kept in kv
+  `site_talent_status` (shared by every server). The watcher leaves hiatus and graduated people out of every
+  platform check, schedule look-up and back-fill (`talent_status.paused_ids`), so they cost no API calls.
+  The talent, a manager of one of their servers or the owner; only a manager or the owner undoes a graduation.
+* `do` = `independent` with `leave`: in that group's server they are followed in its Friends list instead.
+* `do` = `move` with `from`, `to` and `approved_by` {from, to}: both approvers are asked of Discord again
+  (Manage Server in that group's server, or the owner) and `by` must be one of them. Another server: followed
+  there first, then unfollowed in the old one.
+
+The push also carries `partners_all` per talent: every confirmed collab ever, up to 40 people
+(`MAX_PARTNERS_ALL`), for the website's collab web.

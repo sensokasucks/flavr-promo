@@ -95,13 +95,23 @@ Rules
   `EditApplier._facts` (`sitelink.FACT_LIMITS` = vtuberhq-site `sitedata.FACT_LIMITS`), kept in people.facts, pushed back.
   Its `pronoun` (she / he / they / "", `sitelink.PRONOUNS`, Sen 2026-12-15) is for the hosts only: `kobold.pronoun_note`
   adds it to every KoboldCpp request for the people named; never post or push it anywhere public.
+  Top clips of the week (Sen 2026-12-16, website feature "clips", `flavrpromo/clips.py`): the data half asks Twitch's
+  Get Clips once per Twitch account with the schedules (`watcher.refresh_schedules`), keeps them in kv `site_clips`;
+  talents carry "clips" in the push (thumbs = automatic pictures). `clips.MAX_CLIPS` / `DAYS` = vtuberhq-site clips.py.
   Hidden groups (Sen 2026-12-10): groups.EXTRAS "site_hidden" (/group website or the website's group page) is
   sent as group "site_hidden"; the website leaves the group off its public pages and no board is drawn for it.
+  Fan Discord card (Sen 2026-12-16, website feature "fancard", docs/SITE_LINK.md): the website lists invite codes in
+  its edits answer (`invites`); `SiteLink._invite_lookups` asks Discord (official `fetch_invite`) a few a round
+  (`INVITE_LOOKUPS_PER_ROUND`, every `INVITE_EVERY`) and pushes name / counts / ok / icon (automatic picture kind "guild").
   Website archive (`flavrpromo/archive.py`, 2026-12-03): 6-hourly zips in DATA_DIR/site_archive; ack the
   website only after `SiteArchive.check` read the zip back. Format = vtuberhq-site docs/SYNC.md "The archive"
   (wiki, edits, pictures, and since the website's writer role: articles, writers; a new kind goes in
   `archive.INDEX_LISTS`, `SiteLink._archive_rows` and the ack).
   A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new
   who-made-it field in the website's rows goes in `archive.WHO_FIELDS`.
+- Talent status (Sen 2026-12-16, website feature "status", `flavrpromo/talent_status.py`, docs/SITE_LINK.md):
+  edit `talent_status` = `EditApplier._talent_status` (state / independent / move; a move needs both groups'
+  managers, each asked of Discord again). Hiatus / graduated people are in kv `site_talent_status`; the watcher
+  skips them (`paused_ids`) everywhere it reads `store.accounts` or loops over people for look-ups.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).
