@@ -193,3 +193,44 @@ async def test_find_vod_kick_not_listed_yet_keeps_the_videos_page():
     session = {"started_at": START + 60, "links": json.dumps({"kick": "https://kick.com/sensoka-flavr"})}
     w = Watcher(store, {"kick": FakeKick([])}, {}, clock=lambda: NOW)
     assert await w.find_vod(person, session) == ("https://kick.com/sensoka-flavr/videos", "")
+
+
+# ---- every platform's VOD of one stream (Sen 2026-12-16: "do all three on the same card") ----
+
+async def test_find_vods_keeps_each_platforms_real_vod():
+    store, pid = world(main="youtube", youtube=True)
+    person = store.people()[0]
+    yt = "https://www.youtube.com/watch?v=abcdefghijk"
+    session = {"started_at": START + 60, "links": json.dumps({"kick": "https://kick.com/sensoka-flavr", "youtube": yt})}
+    w = Watcher(store, {"kick": FakeKick(parse_vods("sensoka-flavr", [item()]))}, {}, clock=lambda: NOW)
+    url, pic, found = await w.find_vods(person, session)
+    assert url == yt and pic.startswith("https://i.ytimg.com/")                 # main platform still leads
+    assert found == {"youtube": yt, "kick": f"https://kick.com/sensoka-flavr/videos/{UUID}"}
+    # Kick not listed yet: its videos-page stand-in is not a VOD, so only YouTube is kept
+    w.checkers["kick"] = FakeKick([])
+    assert (await w.find_vods(person, session))[2] == {"youtube": yt}
+
+
+async def test_kick_round_adds_the_kick_vod_to_vod_links():
+    store, pid = world(main="youtube", youtube=True)
+    yt = "https://www.youtube.com/watch?v=abcdefghijk"
+    sid = store.start_session(pid, START + 60, ended_at=START + 25000, last_seen=START + 25000,
+                              platforms=["youtube", "kick"],
+                              links={"youtube": yt, "kick": "https://kick.com/sensoka-flavr"}, url=yt,
+                              vod_url=yt, vod_thumb="", vod_links={"youtube": yt})
+    w = Watcher(store, {"kick": FakeKick(parse_vods("sensoka-flavr", [item()]))}, {}, clock=lambda: NOW)
+    await w.backfill(NOW - 3 * 86400, NOW, only={"kick"})
+    assert json.loads(store.session(sid)["vod_links"]) == {
+        "youtube": yt, "kick": f"https://kick.com/sensoka-flavr/videos/{UUID}"}
+
+
+def test_push_carries_every_platforms_vod_in_order():
+    from flavrpromo.sitelink import _vods_of
+    yt = "https://www.youtube.com/watch?v=abcdefghijk"
+    row = {"vod_url": yt, "vod_links": json.dumps({"kick": f"https://kick.com/a/videos/{UUID}",
+                                                    "twitch": "https://www.twitch.tv/videos/123",
+                                                    "youtube": yt})}
+    assert [v["platform"] for v in _vods_of(row)] == ["youtube", "twitch", "kick"]     # store.PLATFORMS order
+    # an older stream with only vod_url still gives its one VOD; a videos-page stand-in gives none
+    assert _vods_of({"vod_url": yt, "vod_links": "{}"}) == [{"platform": "youtube", "url": yt}]
+    assert _vods_of({"vod_url": "https://kick.com/a/videos", "vod_links": "{}"}) == []

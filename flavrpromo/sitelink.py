@@ -158,8 +158,9 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
-from .store import Store
+from .store import PLATFORMS, Store
 from .watcher import END_WAIT_KEY, END_WAIT_MAX, END_WAIT_MIN    # each talent's own stream-end wait (talent_update "end_wait")
+from .watcher import _vod_links, is_vod_of      # a stream's VOD on every platform (past item "vods", _vods_of)
 
 log = logging.getLogger("flavrpromo.sitelink")
 
@@ -351,6 +352,20 @@ def _json_list(text: Any) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
+def _vods_of(row: Dict[str, Any]) -> List[Dict[str, str]]:
+    """A finished stream's VOD on every platform it has one on, as [{"platform", "url"}] in store.PLATFORMS order
+    (YouTube, Twitch, Kick; the website puts them in its own order), for the push's past item "vods" (vtuberhq-site docs/SYNC.md; the website's VOD card
+    shows one link per platform, Sen 2026-12-16). From sessions.vod_links (Watcher.find_vods and friends) plus the
+    main vod_url, so streams saved before vod_links existed still give their one VOD. Only real VOD links
+    (``watcher.is_vod_of``), at most one per platform. Called by ``_facts`` for each past row."""
+    links = _vod_links(row)
+    main = str(row.get("vod_url") or "")
+    for p in PLATFORMS:
+        if p not in links and is_vod_of(p, main):
+            links[p] = main
+    return [{"platform": p, "url": links[p]} for p in PLATFORMS if p in links and is_vod_of(p, links[p])]
+
+
 def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"] = None) -> Dict[int, Dict[str, Any]]:
     """The talent page facts of every person (top of this file), by person id. One set of queries for
     the whole master list (Store.site_facts), so a push stays cheap with many talents. ``auto``: the
@@ -428,6 +443,7 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
                               "recap": auto.use(recap_key(r["id"])) if auto is not None and r.get("id") else "",
                               "played": played.get(int(r["id"]), [])[:MAX_PLAYED] if r.get("id") else [],
                               "peak": int(r.get("viewers") or 0),
+                              "vods": _vods_of(r),
                               "premiere": is_premiere(r.get("vod_url") or r.get("url") or "")},
                                       r["person_id"], float(r["started_at"])))
     # planned: the platforms' schedules, then the hand-set weekly times on the days ahead
@@ -971,7 +987,6 @@ class EditApplier:
         Group INDEPENDENT_KEY ("Independent (no group)") = the home server's Friends; someone the home server
         already follows (by that channel or that name) is MOVED there, out of FlaVR or any other group of
         the home server, never refused (Sen 2026-12-12)."""
-        from .store import PLATFORMS        # here: the platform list lives with the accounts table
         gm = GroupMap(self.store)
         found = gm.by_site.get(data.get("group")) if isinstance(data.get("group"), str) else None
         solo = found is None and data.get("group") == INDEPENDENT_KEY
@@ -1291,7 +1306,6 @@ class EditApplier:
         followed; past streams stay). A row without an id that matches one of their channels keeps it (a second
         save before the next push). Every row is checked before anything is saved (Store.set_accounts is one
         transaction); a channel someone else on the list has refuses the whole edit."""
-        from .store import PLATFORMS        # here: the platform list lives with the accounts table
         raw, main = data.get("channels"), data.get("main")
         if not isinstance(raw, list) or len(raw) > MAX_CHANNELS or (main is not None and main not in ("",) + PLATFORMS):
             raise Refused("not understood")

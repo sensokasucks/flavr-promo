@@ -110,6 +110,35 @@ def youtube_id(url: str) -> str:
     return url.split("watch?v=", 1)[1].split("&", 1)[0]
 
 
+def is_vod_of(platform: str, url: str) -> bool:
+    """Is ``url`` a real VOD link of that platform (not a channel page or Kick's videos-page stand-in)?
+    Decides what goes in sessions.vod_links (find_vods, backfill, _add_missed, _kick_vod_in), which the website
+    shows as one chip per platform on a stream's VOD card. Twitch: a /videos/<id> archive; YouTube: a watch link
+    (the stream's own page is its VOD); Kick: ``platforms.kick.is_vod_link``."""
+    url = str(url or "")
+    if not url.startswith("https://"):
+        return False
+    if platform == "twitch":
+        return "twitch.tv/videos/" in url
+    if platform == "youtube":
+        return bool(youtube_id(url))
+    if platform == "kick":
+        return is_vod_link(url)
+    return False
+
+
+def _vod_links(session: Dict[str, Any]) -> Dict[str, str]:
+    """A session row's vod_links as a dict (the column holds JSON text; rows made in code may hold a dict).
+    Anything unreadable counts as no links. Callers merge new links over it before update_session."""
+    raw = session.get("vod_links") or {}
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw or "{}")
+        except ValueError:
+            return {}
+    return {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+
+
 def main_platform(person: Dict[str, Any], live_on: Dict[str, Any]) -> str:
     """The person's chosen main platform if it is live, else YouTube, Twitch, Kick in that order."""
     pick = person.get("main_platform") or ""
@@ -267,7 +296,13 @@ class Watcher:
             await asyncio.sleep(SCHEDULE_EVERY)
 
     async def find_vod(self, person: Dict[str, Any], session: Dict[str, Any]) -> Tuple[str, str]:
-        """(VOD link, VOD picture) of a finished stream, trying the person's main platform first.
+        """(VOD link, VOD picture) of a finished stream: ``find_vods`` without the per-platform list."""
+        url, pic, _all = await self.find_vods(person, session)
+        return url, pic
+
+    async def find_vods(self, person: Dict[str, Any], session: Dict[str, Any]) -> Tuple[str, str, Dict[str, str]]:
+        """(VOD link, VOD picture, {platform: VOD link}) of a finished stream, trying the person's main platform
+        first. Called by ``_one`` when a stream ends (sessions.vod_url / vod_thumb / vod_links).
 
         YouTube: the stream's own page is its VOD (picture: hqdefault.jpg). Twitch: the newest
         archive video (Helix videos). Kick: with KICK_VODS its VOD from the channel's list (started
@@ -276,7 +311,9 @@ class Watcher:
 
         The link comes from the first platform that has one; the picture from the first that has one
         that loads, so a Kick VOD whose own picture doesn't load gets the same stream's YouTube / Twitch
-        picture (Sen 2026-12-15)."""
+        picture (Sen 2026-12-15). Every platform the stream was on is asked (Sen 2026-12-16: all three VODs on
+        the website's card), so a stream on three platforms costs one Twitch archive look-up and one Kick list
+        read more than before; the third value holds only real VOD links (not Kick's videos-page stand-in)."""
         try:
             links = json.loads(session.get("links") or "{}") if isinstance(session.get("links"), str) \
                 else dict(session.get("links") or {})
@@ -284,13 +321,16 @@ class Watcher:
             links = {}
         order = sorted(links, key=lambda p: (p != (person.get("main_platform") or "youtube"), PLATFORMS.index(p)
                                              if p in PLATFORMS else 9))
-        url = ""
+        url, picture, found = "", "", {}
         for p in order:
             got, pic = await self._vod_on(p, person, session, links)
-            url = url or got
-            if url and pic:
-                return url, pic
-        return url, ""
+            if got and is_vod_of(p, got):
+                found[p] = got
+            if not url and got:
+                url, picture = got, pic
+            elif url and not picture and pic:
+                picture = pic       # the same stream's picture from another platform
+        return url, picture, found
 
     async def _vod_on(self, p: str, person: Dict[str, Any], session: Dict[str, Any],
                       links: Dict[str, str]) -> Tuple[str, str]:
@@ -411,6 +451,7 @@ class Watcher:
                 self.store.start_session(person["id"], m["started_at"], ended_at=m["ended_at"],
                                          last_seen=m["ended_at"], platforms=m["platforms"], links=m["links"],
                                          title=m["title"], url=vod, thumb=thumb, vod_url=vod, vod_thumb=thumb,
+                                         vod_links={p: u for p, u in m["links"].items() if is_vod_of(p, u)},
                                          source="vod")
                 mine.append((m["started_at"], m["ended_at"]))
                 added += 1
@@ -453,7 +494,8 @@ class Watcher:
         plats = sorted(plats + new, key=lambda p: PLATFORMS.index(p) if p in PLATFORMS else 9)
         for p in new:
             links[p] = m["links"][p]
-        fields: Dict[str, Any] = {"platforms": plats, "links": links}
+        fields: Dict[str, Any] = {"platforms": plats, "links": links,
+                                  "vod_links": {**_vod_links(s), **{p: m["links"][p] for p in new if is_vod_of(p, m["links"][p])}}}
         main = person.get("main_platform") or "youtube"
         lead = main if main in new else next((p for p in new if m["thumbs"].get(p)), "")
         if lead and (main in new or not (s.get("vod_thumb") or s.get("thumb"))):
@@ -473,7 +515,9 @@ class Watcher:
                 plats.append(p)
         plats.sort(key=lambda p: PLATFORMS.index(p) if p in PLATFORMS else 9)
         links = {**links, **{p: m["links"][p] for p in m["platforms"] if p not in links or p == "kick"}}
-        fields: Dict[str, Any] = {"platforms": plats, "links": links}
+        fields: Dict[str, Any] = {"platforms": plats, "links": links,
+                                  "vod_links": {**_vod_links(s), **{p: m["links"][p] for p in m["platforms"]
+                                                                    if is_vod_of(p, m["links"][p])}}}
         vod = str(s.get("vod_url") or "")
         if not vod or ("kick.com/" in vod and not is_vod_link(vod)):
             fields.update(vod_url=m["links"]["kick"], url=m["links"]["kick"])
@@ -595,7 +639,7 @@ class Watcher:
         elif open_s:
             self._gone.discard(person["id"])
             ended = {"ended_at": float(open_s["last_seen"])}
-            ended["vod_url"], ended["vod_thumb"] = await self.find_vod(person, open_s)
+            ended["vod_url"], ended["vod_thumb"], ended["vod_links"] = await self.find_vods(person, open_s)
             self.store.update_session(open_s["id"], **ended)
             games.finish(self.store, open_s["id"], ended["ended_at"])
             if self.on_end:
