@@ -238,6 +238,11 @@ carries:
   talent's email sign-in).
 * `premiere: true` on a planned, live or finished stream that is a YouTube premiere. The Discord week
   board tags those PREMIERE too.
+* `clips` (Sen 2026-12-16, website feature `clips`, `flavrpromo/clips.py`): their most-watched Twitch clips of the
+  last 7 days, up to 6, most viewed first: `{url, title, views, at, length, thumb, by}` (`by` = the clipper's
+  Twitch name, `thumb` an automatic picture, kind `thumb`). The data half asks Twitch's documented Get Clips call
+  once per Twitch account with the schedules (every 6 h, `watcher.refresh_schedules`) and keeps them in kv
+  `site_clips`; nothing is posted in Discord. The website links each clip to Twitch; nothing plays there.
 
 The watcher (data half) reads a series' playlist after its next YouTube check, then every 12 hours:
 `playlists.list` (1 quota unit) to check the playlist belongs to one of the talent's own YouTube channels,

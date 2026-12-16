@@ -706,6 +706,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
         merch_by.setdefault(int(r["person_id"]), []).append(r)
     from .promo import public_ids
     said_yes = public_ids(store)
+    # the website's "Top clips this week" (Sen 2026-12-16, flavrpromo/clips.py; vtuberhq-site docs/SYNC.md "clips")
+    from .clips import for_site as clips_for_site
+    top_clips = clips_for_site(store, now)
     talents = []
     for p in store.everyone():
         keys = []
@@ -737,7 +740,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         # the channel avatar, shown when they uploaded no picture (vtuberhq public_pages.face_name)
                         "auto_picture": auto.use("avatar:" + avatar_url(p), avatar_url(p)) if auto is not None and avatar_url(p) else "",
                         # their own yes to community streams on the website (``_community``)
-                        "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes})
+                        "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes,
+                        # their most-watched Twitch clips of the week; "thumb" = our automatic copy (``_thumb``)
+                        "clips": [dict(c, thumb=_thumb(auto, c.get("thumb") or "")) for c in top_clips.get(int(p["id"]), [])]})
     return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
             "end_wait_default": int(end_default),
             "edits_through": int(store.get("site_edits_through") or 0)}
@@ -1656,6 +1661,9 @@ def auto_in_use(snap: Dict[str, Any]) -> Dict[str, str]:
             for field in ("thumb", "recap"):
                 if PICTURE_NAME_RE.match(st.get(field) or ""):
                     out[st[field]] = field
+        for clip in t.get("clips") or []:               # the week's top clips (flavrpromo/clips.py)
+            if PICTURE_NAME_RE.match(clip.get("thumb") or ""):
+                out[clip["thumb"]] = "thumb"
         for game in t.get("games") or []:               # IGDB covers (talent page "Games")
             if PICTURE_NAME_RE.match(game.get("cover") or ""):
                 out[game["cover"]] = "cover"

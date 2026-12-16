@@ -12,6 +12,8 @@ Calls (all documented Helix endpoints):
   GET  helix/videos?user_id=&type=archive   the newest VOD after a stream ends
   GET  helix/videos?id=                     one VOD a member posted (community calendar, flavrpromo/promo.py)
   GET  helix/videos?user_id=                uploads and highlights for the reviews (every 6 h per person)
+  GET  helix/clips?broadcaster_id=&started_at=&ended_at=   the week's most-watched clips for the website's "Top
+                                            clips this week" (flavrpromo/clips.py, every 6 h per person, Sen 2026-12-16)
 
 Rate: Helix allows 800 points a minute for an app; the watcher uses one streams call per 100
 people every TWITCH_EVERY_SEC (default 2 minutes).
@@ -22,7 +24,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -204,6 +206,27 @@ class Twitch:
                 "thumb": thumb.replace("%{width}", "640").replace("%{height}", "360") if "%{width}" in thumb else "",
                 "user_id": str(v.get("user_id") or ""), "login": str(v.get("user_login") or ""),
                 "display": str(v.get("user_name") or "")}
+
+    async def top_clips(self, platform_id: str, since: float, until: float, first: int = 20) -> List[Dict[str, Any]]:
+        """The channel's clips made between ``since`` and ``until`` (unix s), most viewed first: Helix
+        /clips?broadcaster_id= with started_at / ended_at (documented Get Clips; 1 call, up to ``first``, at most 100).
+        For the website's "Top clips this week" (flavrpromo/clips.py ``refresh``, called by watcher.refresh_schedules).
+        -> [{clip_id, url, title, views, at (when it was made), length (seconds), thumb (the clip's picture
+        address), by (the clipper's display name)}]"""
+        def rfc(ts: float) -> str:
+            return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        data = await self._get("/clips", [("broadcaster_id", platform_id), ("started_at", rfc(since)),
+                                          ("ended_at", rfc(until)), ("first", str(max(1, min(100, first))))])
+        out = []
+        for c in data.get("data") or []:
+            at = iso_ts(str(c.get("created_at") or ""))
+            url = str(c.get("url") or "")
+            if not at or not url.startswith("https://"):
+                continue
+            out.append({"clip_id": str(c.get("id") or ""), "url": url, "title": str(c.get("title") or ""),
+                        "views": int(c.get("view_count") or 0), "at": at, "length": float(c.get("duration") or 0),
+                        "thumb": str(c.get("thumbnail_url") or ""), "by": str(c.get("creator_name") or "")})
+        return sorted(out, key=lambda c: -c["views"])
 
     async def recent_uploads(self, platform_id: str, since: float) -> List[Dict[str, Any]]:
         """Uploads and highlights (not past broadcasts) published since ``since``, for the reviews'
