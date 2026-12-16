@@ -392,6 +392,10 @@ ADDED_COLUMNS = (
     ("sessions", "links", "TEXT NOT NULL DEFAULT '{}'"),
     ("sessions", "vod_url", "TEXT NOT NULL DEFAULT ''"),
     ("sessions", "vod_thumb", "TEXT NOT NULL DEFAULT ''"),
+    # JSON {platform: VOD link} of EVERY platform a finished stream has a VOD on (Sen 2026-12-16: a stream on
+    # Twitch, YouTube and Kick shows all three on the website's VOD card). vod_url stays the one main VOD.
+    # Filled by Watcher.find_vods at the stream's end and by backfill / _add_missed / _kick_vod_in.
+    ("sessions", "vod_links", "TEXT NOT NULL DEFAULT '{}'"),
     ("people", "hidden", "INTEGER NOT NULL DEFAULT 0"),
     # "" = the watcher saw it live; "vod" = filled in afterwards from the platform's past broadcasts
     # (Watcher.backfill), so it never had a schedule to compare with (no LATE NOTICE tag)

@@ -208,6 +208,16 @@ carries `stats` (the last 30 days: streams, minutes, longest stream in minutes, 
 `null` when they didn't stream) and `partners` (people they had confirmed collabs with in the last 90 days,
 `[{"id", "times"}]`, most often first). Fields: vtuberhq-site docs/SYNC.md.
 
+## Every platform's VOD (2026-12-16)
+
+A stream that ran on Twitch, YouTube and Kick at once has a VOD on each. `Watcher.find_vods` asks every
+platform the stream was on when it ends (one Twitch archive look-up and, with KICK_VODS, one Kick list read
+more than before) and keeps the real VOD links in `sessions.vod_links` (`{platform: link}`; backfill,
+`_add_missed` and `_kick_vod_in` add to it later). Each past item in the push carries `vods`:
+`[{"platform", "url"}]` in `store.PLATFORMS` order (`sitelink._vods_of`, which also counts the main
+`vod_url`, so older streams still give their one VOD). The website draws them as links on the stream's one
+VOD card. Field: vtuberhq-site docs/SYNC.md.
+
 ## The Fact file (Sen 2026-12-12)
 
 The website's My page has a **Fact file** (website feature `facts`): debut day, birthday (no year), fan name, main
