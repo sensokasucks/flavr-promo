@@ -42,6 +42,9 @@ What the website gets (the push format in vtuberhq-site docs/SYNC.md; keep both 
            stream or null), streams (planned: platform schedules + /friend schedule weekly times for
            the next AHEAD_DAYS days, collab = a confirmed collab), past (finished in the last
            BEHIND_DAYS days, url = the VOD when there is one). Times are unix seconds.
+  counts (Sen 2026-12-16, the website's goals + Channel numbers; flavrpromo/counts.py ``for_site``): checked,
+           twitch_followers, youtube_subs (None = unknown / hidden), minutes + streams {week, month, year, all};
+           null for someone with nothing to show.
   videos (Sen 2026-12-10, the website's feature "videos"; ``_videos``) uploads (their recent videos,
            Shorts, played premieres, Twitch highlights) and series (automatic game playthroughs from their
            VODs + the playlists / hand-linked videos they set up on the website's My series page;
@@ -751,6 +754,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
     # the website's "Top clips this week" (Sen 2026-12-16, flavrpromo/clips.py; vtuberhq-site docs/SYNC.md "clips")
     from .clips import for_site as clips_for_site
     top_clips = clips_for_site(store, now)
+    # the website's goals + Channel numbers (Sen 2026-12-16, flavrpromo/counts.py; vtuberhq-site docs/SYNC.md "counts")
+    from .counts import for_site as counts_for_site
+    numbers = counts_for_site(store, now, tz)
     talents = []
     for p in store.everyone():
         keys = []
@@ -784,7 +790,9 @@ def build_snapshot(store: Store, test_server: int = 0, tz: str = "", now: Option
                         # their own yes to community streams on the website (``_community``)
                         "community_public": bool(p.get("discord_user")) and str(p["discord_user"]) in said_yes,
                         # their most-watched Twitch clips of the week; "thumb" = our automatic copy (``_thumb``)
-                        "clips": [dict(c, thumb=_thumb(auto, c.get("thumb") or "")) for c in top_clips.get(int(p["id"]), [])]})
+                        "clips": [dict(c, thumb=_thumb(auto, c.get("thumb") or "")) for c in top_clips.get(int(p["id"]), [])],
+                        # followers / subscribers / minutes and streams per period (flavrpromo/counts.py); None = none yet
+                        "counts": numbers.get(int(p["id"]))})
     return {"servers": servers, "groups": group_list, "talents": talents, "community": _community(store, gm, now), "tz": tz,
             "end_wait_default": int(end_default),
             # fan Discord card (website feature "fancard"): what the invite look-ups found (``_invites``)

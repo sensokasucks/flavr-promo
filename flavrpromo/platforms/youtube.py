@@ -22,6 +22,10 @@ Series on the website (flavrpromo/series.py, Sen 2026-12-10): ``playlist_info`` 
 unit), ``playlist_items`` (playlistItems.list, 1 unit per 50) and ``video_facts`` (videos.list, 1 unit per
 50) read a talent's own playlist or the titles of the videos they linked together; at most every 12 h each.
 
+Channel numbers (flavrpromo/counts.py, Sen 2026-12-16): ``subscriber_counts`` = channels.list part=statistics,
+1 unit per 50 channels, every 6 h. YouTube rounds the number (3 significant figures) and leaves it out when a
+channel hides it.
+
 Videos already known to be over are remembered (``_done``) and never asked about again.
 
 Waiting rooms made long ahead (Sen 2026-11-20: Amanda's Nov 22 stream, made Oct 22, never showed):
@@ -244,6 +248,20 @@ class YouTube:
                 vid, sn = str(v.get("id") or ""), v.get("snippet") or {}
                 out[vid] = {"title": str(sn.get("title") or ""), "at": iso_ts(str(sn.get("publishedAt") or "")) or 0,
                             "thumb": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"}
+        return out
+
+    async def subscriber_counts(self, channel_ids: List[str]) -> Dict[str, Optional[int]]:
+        """Subscriber count of each channel: channels.list part=statistics (1 quota unit per 50 ids). For the
+        website's goals and Channel numbers (flavrpromo/counts.py ``refresh``, every 6 h). -> {channel id: count,
+        or None when the channel hides it}; a channel YouTube didn't answer about is left out. Raises on HTTP errors."""
+        out: Dict[str, Optional[int]] = {}
+        ids = [c for c in dict.fromkeys(channel_ids) if c]
+        for i in range(0, len(ids), 50):
+            data = await self._api("/channels", {"part": "statistics", "id": ",".join(ids[i:i + 50]), "maxResults": "50"})
+            for it in data.get("items") or []:
+                st = it.get("statistics") or {}
+                hidden = bool(st.get("hiddenSubscriberCount")) or "subscriberCount" not in st
+                out[str(it.get("id") or "")] = None if hidden else max(0, int(st.get("subscriberCount") or 0))
         return out
 
     async def search_upcoming(self, channel_id: str) -> List[str]:

@@ -313,3 +313,20 @@ checked again by `EditApplier._talent_status`:
 
 The push also carries `partners_all` per talent: every confirmed collab ever, up to 40 people
 (`MAX_PARTNERS_ALL`), for the website's collab web.
+
+## Channel numbers (Sen 2026-12-16, website features "goals" and "numbers")
+
+The website's goals can fill themselves in ("10,000 Twitch followers", "100 hours this month"), and its talent,
+group and link pages can show a Channel numbers card. `flavrpromo/counts.py`:
+
+- `counts.refresh` runs in the data half after each schedule round (`watcher.run_schedules`, every 6 h). It asks
+  Twitch's documented Get Channel Followers (`platforms/twitch.py follower_total`, one call per Twitch account;
+  the app token gets the total only) and YouTube's channels.list part=statistics (`platforms/youtube.py
+  subscriber_counts`, 1 quota unit per 50 channels; YouTube rounds the number and hides it when the channel
+  does). Kept in kv `site_counts`; a failed call keeps the old number. Kick is not asked (no follower count in
+  its official API). People on a break / graduated are skipped.
+- The push's talent `counts` = `{checked, twitch_followers, youtube_subs, minutes: {week, month, year, all},
+  streams: {...}}`; minutes and streams come from the sessions table (`store.stream_totals`, a running stream
+  up to its last sighting), periods in the bot's TZ, weeks from Sunday. Format = vtuberhq-site docs/SYNC.md
+  "Channel numbers". Twitch subs, charity totals and subathon timers need the channel owner's own sign-in,
+  so they are not fetched.

@@ -250,12 +250,20 @@ class Watcher:
             log.exception("Twitch clips refresh failed")
 
     async def run_schedules(self) -> None:
-        """Background task (flavrpromo/__main__.py): refresh_schedules every SCHEDULE_EVERY."""
+        """Background task (flavrpromo/__main__.py): refresh_schedules every SCHEDULE_EVERY, then the website's
+        channel numbers (flavrpromo/counts.py: Twitch followers + YouTube subscribers; on its own so it runs even
+        without a Twitch app)."""
         while True:
             try:
                 await self.refresh_schedules()
             except Exception:
                 log.exception("schedule refresh failed")
+            try:
+                from . import counts
+                await counts.refresh(self.store, self.checkers.get("twitch"), self.checkers.get("youtube"),
+                                     self.clock(), paused_ids(self.store))
+            except Exception:
+                log.exception("channel numbers refresh failed")
             await asyncio.sleep(SCHEDULE_EVERY)
 
     async def find_vod(self, person: Dict[str, Any], session: Dict[str, Any]) -> Tuple[str, str]:
