@@ -109,5 +109,9 @@ Rules
   `archive.INDEX_LISTS`, `SiteLink._archive_rows` and the ack).
   A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new
   who-made-it field in the website's rows goes in `archive.WHO_FIELDS`.
+- Talent status (Sen 2026-12-16, website feature "status", `flavrpromo/talent_status.py`, docs/SITE_LINK.md):
+  edit `talent_status` = `EditApplier._talent_status` (state / independent / move; a move needs both groups'
+  managers, each asked of Discord again). Hiatus / graduated people are in kv `site_talent_status`; the watcher
+  skips them (`paused_ids`) everywhere it reads `store.accounts` or loops over people for look-ups.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

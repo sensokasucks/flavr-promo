@@ -91,6 +91,13 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                who, followed people and anyone else; kept as a confirmed hand-made collab
                                (flavrpromo/collabs.py, like /collab add), pushed as "collab_with"
   games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
+  talent_status                (Sen 2026-12-16, website feature "status", ``_talent_status``) do="state": the
+                               talent (or their email sign-in), a manager of one of their servers, the owner;
+                               only a manager or the owner takes someone OUT of "graduated" (kv
+                               talent_status.STATUS_KEY; the watcher skips hiatus / graduated people).
+                               do="independent": the talent, the owner or the left group's manager; they move
+                               to that server's Friends list. do="move": both groups' managers approved on the
+                               website (approved_by from / to, each checked again), ``by`` is one of them.
   community_public             ONLY the talent themselves (people.discord_user = by), not the owner and
                                not a manager: it is that person's own yes (flavrpromo/promo.py PUBLIC_KEY)
                                ``by`` is the manager even when the person accepted an invite link.
@@ -167,7 +174,9 @@ EMAIL_LINKS_KEY = "site_email_people"     # kv {talent id (str): email person id
 # Discord-only because the community calendar is made of Discord posts, keyed by the Discord id)
 EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "talent_picture",
              "series_add", "series_update", "series_remove", "series_hide", "series_episodes", "stream_games",
-             "stream_collab", "talent_channels")
+             "stream_collab", "talent_channels",
+             # --- talent status (thread 2): only do="state" / "independent" from an email sign-in (_talent_status)
+             "talent_status")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -184,6 +193,7 @@ MAX_STREAMS, MAX_PAST, MAX_GAMES = 30, 14, 8
 # genres per game. Limits = vtuberhq-site sitedata MAX_PLAYED / MAX_GAME_VODS / MAX_GENRES.
 MAX_PLAYED, MAX_GAME_VODS, MAX_GENRES = 6, 3, 3
 PARTNER_DAYS, MAX_PARTNERS = 90, 6   # "Streams with": collabs this far back, at most this many people
+MAX_PARTNERS_ALL = 40               # the collab web's "partners_all" (every collab ever): the website's limit
 GAME_LOOKUPS_PER_ROUND = 3   # IGDB look-ups for the website's games per round (gameinfo keeps each 30 days)
 GAME_RECHECK_PER_ROUND = 8   # ... while the site admin's "Look for game covers again" runs (kv RECHECK_KEY)
 RECHECK_KEY = "site_games_recheck"   # kv {"at": when asked, "asked": [game names done]}; shared ("site_")
@@ -499,6 +509,22 @@ def _facts(store: Store, now: float, tz_name: str, auto: Optional["AutoPictures"
     for pid, counts in together.items():
         best = sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_PARTNERS]
         one(pid)["partners"] = [{"id": str(b), "times": n} for b, n in best]
+    # --- collab web (thread 2): "partners_all" = every confirmed collab ever, up to MAX_PARTNERS_ALL people
+    # (vtuberhq-site collabweb.py draws the group's collab web from it; docs/SYNC.md)
+    try:
+        ever = store.collabs_between(0, now + AHEAD_DAYS * 86400, "confirmed")
+    except Exception:            # an older database without collabs
+        ever = []
+    always: Dict[int, Dict[int, int]] = {}
+    for c in ever:
+        people_in = {int(c["person_id"])} | {int(p["key"]) for p in c.get("partners") or []
+                                              if p.get("kind") == "person" and str(p.get("key", "")).isdigit()}
+        for a in people_in:
+            for b in people_in - {a}:
+                always.setdefault(a, {})[b] = always.setdefault(a, {}).get(b, 0) + 1
+    for pid, counts in always.items():
+        best = sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_PARTNERS_ALL]
+        one(pid)["partners_all"] = [{"id": str(b), "times": n} for b, n in best]
     for pid, extra in _videos(store, now, auto).items():
         one(pid).update(extra)
     return out
@@ -846,6 +872,9 @@ class EditApplier:
             await self._talent_add(data, uid)
         elif op == "community_public":
             await self._community_public(self._person(data.get("talent")), data, uid)
+        # --- talent status (thread 2): its own checks (a move is approved by two groups' managers)
+        elif op == "talent_status":
+            await self._talent_status(self._person(data.get("talent")), data, uid)
         elif op in ("talent_update", "promo_add", "promo_update", "promo_remove", "promo_hide",
                     "talent_picture", "talent_link", "talent_email_link",
                     "series_add", "series_update", "series_remove", "series_hide", "series_episodes",
@@ -975,6 +1004,69 @@ class EditApplier:
             pid = self.store.add_person(name, key, False, f"website:{uid}")
             if has != pid and not self.store.add_account(pid, platform, handle):
                 raise Refused(f"{platform} {handle} is already on the list")
+
+    # --- talent status (thread 2) ---
+    async def _talent_status(self, person: Dict[str, Any], data: Dict[str, Any], uid: int) -> None:
+        """The website's Status page (vtuberhq-site group_tools.status_save / move_answer, docs/SYNC.md
+        talent_status). ``uid`` 0 = the talent's own email sign-in (``apply`` already checked it is linked to
+        this talent): it may set a state or go independent, never undo a graduation or move.
+          do "state"        keep the state for the watcher (talent_status.set_state)
+          do "independent"  ``leave`` (a website group key): in that group's server they are followed in its
+                            Friends list instead (every server has one: groups.DEFAULTS / OTHER_DEFAULTS)
+          do "move"         ``from`` -> ``to`` with ``approved_by`` {"from", "to"}: each approver must be the
+                            owner or manage that group's server NOW, and ``by`` must be one of them. Same server:
+                            the group changes; another server: followed there first, then unfollowed in the
+                            old one (so they never drop off the master list in between)."""
+        from . import talent_status as ts
+        do = data.get("do")
+        is_talent = uid == 0 or (bool(person.get("discord_user")) and person["discord_user"] == str(uid))
+        servers = [int(f["server_id"]) for f in self.store.followers(person["id"])]
+        manager = uid == self.owner_id or (uid != 0 and await self._manages_any(uid, servers))
+        gm = GroupMap(self.store)
+        if do == "state":
+            state = data.get("state")
+            if state not in ts.TALENT_STATES:
+                raise Refused("not understood")
+            if not (is_talent or manager):
+                raise Refused("not allowed (the talent, a manager of their server or the owner)")
+            if ts.state_of(self.store, person["id"]) == "graduated" and state != "graduated" and not manager:
+                raise Refused("only a manager or the owner can undo a graduation")
+            ts.set_state(self.store, person["id"], state)
+        elif do == "independent":
+            found = gm.by_site.get(data.get("leave")) if isinstance(data.get("leave"), str) else None
+            if found is None:
+                raise Refused("that group no longer exists")
+            sid, key = found
+            mine = next((f for f in self.store.followers(person["id"]) if int(f["server_id"]) == sid), None)
+            if mine is None or mine["grp"] != key:
+                raise Refused("they aren't in that group")
+            if not (is_talent or uid == self.owner_id or (uid != 0 and await self.may_manage(sid, uid))):
+                raise Refused("not allowed (the talent, that group's manager or the owner)")
+            self.store.follow(person["id"], INDEPENDENT_GROUP, server=sid, added_by=f"website:{uid or 'talent'}")
+        elif do == "move":
+            if uid == 0:
+                raise Refused("a move is approved by the groups' managers")
+            old = gm.by_site.get(data.get("from")) if isinstance(data.get("from"), str) else None
+            new = gm.by_site.get(data.get("to")) if isinstance(data.get("to"), str) else None
+            ok = data.get("approved_by")
+            if old is None or new is None:
+                raise Refused("that group no longer exists")
+            if not isinstance(ok, dict) or not all(isinstance(ok.get(k), str) and SNOWFLAKE_RE.match(ok[k])
+                                                   for k in ("from", "to")):
+                raise Refused("not understood")
+            if str(uid) not in (ok["from"], ok["to"]):
+                raise Refused("not allowed (only an approver sends the move)")
+            for (sid, _key), who in ((old, int(ok["from"])), (new, int(ok["to"]))):
+                if who != self.owner_id and not await self.may_manage(sid, who):
+                    raise Refused("not allowed (both groups' managers must approve)")
+            mine = next((f for f in self.store.followers(person["id"]) if int(f["server_id"]) == old[0]), None)
+            if mine is None or mine["grp"] != old[1]:
+                raise Refused("they aren't in that group any more")
+            self.store.follow(person["id"], new[1], server=new[0], added_by=f"website:{uid}")
+            if new[0] != old[0]:
+                self.store.unfollow(person["id"], server=old[0])
+        else:
+            raise Refused("not understood")
 
     @staticmethod
     def _group_extras(data: Dict[str, Any]) -> Dict[str, Any]:

@@ -296,3 +296,20 @@ name, picture and member counts. The website never contacts Discord, so the bot 
 - The push's `invites` = `{code: {name, members, online, ok, checked, icon}}`; `icon` is an automatic picture
   of kind `guild` (the server picture, 128 px). Format = vtuberhq-site docs/SYNC.md.
 - A website without `fancard` sends no list: nothing is asked and `invites` is pushed empty.
+
+## Talent status and the collab web (Sen 2026-12-16, website features "status" and "collabweb")
+
+The website's Status page sends the edit `talent_status` (vtuberhq-site docs/SYNC.md, docs/GROUP_TOOLS.md),
+checked again by `EditApplier._talent_status`:
+
+* `do` = `state` (`active` / `hiatus` / `graduated`, `talent_status.TALENT_STATES`): kept in kv
+  `site_talent_status` (shared by every server). The watcher leaves hiatus and graduated people out of every
+  platform check, schedule look-up and back-fill (`talent_status.paused_ids`), so they cost no API calls.
+  The talent, a manager of one of their servers or the owner; only a manager or the owner undoes a graduation.
+* `do` = `independent` with `leave`: in that group's server they are followed in its Friends list instead.
+* `do` = `move` with `from`, `to` and `approved_by` {from, to}: both approvers are asked of Discord again
+  (Manage Server in that group's server, or the owner) and `by` must be one of them. Another server: followed
+  there first, then unfollowed in the old one.
+
+The push also carries `partners_all` per talent: every confirmed collab ever, up to 40 people
+(`MAX_PARTNERS_ALL`), for the website's collab web.
