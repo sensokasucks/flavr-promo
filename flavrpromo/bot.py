@@ -1712,7 +1712,7 @@ class PromoBot(discord.Client):
             filled = getattr(getattr(bot, "watcher", None), "last_filled", 0)
             more = f" Added a missed platform (link and picture) to {filled} stream(s) it had." if filled else ""
             await inter.followup.send(f"Found {added} stream(s) the bot hadn't seen.{more} Twitch keeps past broadcasts "
-                                      "7 days (60 for partners); Kick has no list of past streams.", ephemeral=True)
+                                      "7 days (60 for partners); Kick's VODs only with KICK_VODS on.", ephemeral=True)
 
         @calendar.command(name="share", description="DMs you copy-ready text for other Discords and X")
         @app_commands.choices(week=week_choices, style=style_choices, when=focus_choices, review=review_choices)

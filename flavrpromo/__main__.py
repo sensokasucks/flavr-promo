@@ -126,6 +126,9 @@ async def main() -> int:
             "youtube": YouTube(http, s.youtube_api_key),
             "kick": Kick(http, s.kick_client_id, s.kick_client_secret),
         }
+        # Kick VODs (KICK_VODS, unofficial list: flavrpromo/platforms/kick.py)
+        checkers["kick"].vods_on = s.kick_vods
+        checkers["kick"].vod_min_sec = s.kick_vod_min_min * 60.0
         # the YouTube deep check (/setup youtube-check; off unless the owner picked daily / 48h / weekly)
         checkers["youtube"].search_every = DEEP_CHECK.get(str(store.get("youtube_deep_check") or "off"), 0.0)
         every = {"twitch": s.twitch_every, "youtube": s.youtube_every, "kick": s.kick_every}
@@ -280,6 +283,8 @@ async def main() -> int:
 
             if checks_on:
                 tasks.append(asyncio.create_task(after_ready(watcher.run_schedules), name="schedules"))
+            if checks_on and s.kick_vods:
+                tasks.append(asyncio.create_task(watcher.run_kick_vods(s.kick_vods_every_h), name="kick-vods"))
             for platform, checker in checkers.items():
                 if not checks_on:
                     continue
@@ -329,6 +334,8 @@ async def run_data(s, store: Store, checkers, every, game_info: GameInfo) -> int
     checks_on = not s.test_mode or s.test_checks       # the test stack: off unless TEST_CHECKS (see main)
     if checks_on:
         tasks.append(asyncio.create_task(watcher.run_schedules(), name="schedules"))
+        if s.kick_vods:     # KICK_VODS: Kick's VOD lists every KICK_VODS_EVERY_H hours
+            tasks.append(asyncio.create_task(watcher.run_kick_vods(s.kick_vods_every_h), name="kick-vods"))
     else:
         log.info("Test stack: platform checks are off (TEST_CHECKS=1 turns them on).")
     for platform, checker in checkers.items():
