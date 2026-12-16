@@ -111,6 +111,10 @@ Rules
   `archive.INDEX_LISTS`, `SiteLink._archive_rows` and the ack).
   A person taken out (`SiteArchive.forget`, kv site_forgotten) stays out of every later zip: a new
   who-made-it field in the website's rows goes in `archive.WHO_FIELDS`.
+- Channel numbers (Sen 2026-12-16, website features "goals" + "numbers", `flavrpromo/counts.py`, docs/SITE_LINK.md): the
+  data half asks Twitch followers (one Get Channel Followers per account) and YouTube subscribers (channels.list
+  statistics, 1 unit per 50) every 6 h (`watcher.run_schedules`), kv `site_counts`; the push's talent `counts` adds
+  minutes / streams per week / month / year / all (`store.stream_totals`). Field names = vtuberhq-site numbers.py.
 - Talent status (Sen 2026-12-16, website feature "status", `flavrpromo/talent_status.py`, docs/SITE_LINK.md):
   edit `talent_status` = `EditApplier._talent_status` (state / independent / move; a move needs both groups'
   managers, each asked of Discord again). Hiatus / graduated people are in kv `site_talent_status`; the watcher

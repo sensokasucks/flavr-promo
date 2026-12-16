@@ -1460,6 +1460,24 @@ class Store:
                 self._db.execute("DELETE FROM signoffs WHERE id=?", (rid,))
             self._db.commit()
 
+    def stream_totals(self, starts: Dict[str, float], now: float) -> Dict[int, Dict[str, Dict[str, int]]]:
+        """Minutes streamed and number of streams per person since each start in ``starts`` ({"week": unix s,
+        "month": ..., "year": ..., "all": 0}), for the website's goals and Channel numbers (flavrpromo/counts.py
+        ``for_site``, called by sitelink.build_snapshot). A stream counts in a period when it STARTED in it; a stream
+        still running counts up to its last sighting (``last_seen``), so a subathon's hours grow while it is live.
+        -> {person id: {"minutes": {period: n}, "streams": {period: n}}}. Read-only; one query per period."""
+        out: Dict[int, Dict[str, Dict[str, int]]] = {}
+        with self._lock:
+            for key, since in starts.items():
+                rows = self._db.execute(
+                    "SELECT person_id, COUNT(*) AS n, SUM(MAX(0, COALESCE(ended_at, MIN(last_seen, ?)) - started_at)) AS secs "
+                    "FROM sessions WHERE started_at >= ? GROUP BY person_id", (now, since))
+                for r in rows:
+                    one = out.setdefault(int(r["person_id"]), {"minutes": {}, "streams": {}})
+                    one["minutes"][key] = int((r["secs"] or 0) // 60)
+                    one["streams"][key] = int(r["n"] or 0)
+        return out
+
     def site_facts(self, now: float, ahead: float, behind: float, games_since: float) -> Dict[str, Any]:
         """Everything the website's talent and group pages show about streams, for the whole master
         list at once (sitelink.build_snapshot): {"open": [session rows with no end], "planned": scheduled

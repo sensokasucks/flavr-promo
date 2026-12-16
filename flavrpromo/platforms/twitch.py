@@ -12,6 +12,9 @@ Calls (all documented Helix endpoints):
   GET  helix/videos?user_id=&type=archive   the newest VOD after a stream ends
   GET  helix/videos?id=                     one VOD a member posted (community calendar, flavrpromo/promo.py)
   GET  helix/videos?user_id=                uploads and highlights for the reviews (every 6 h per person)
+  GET  helix/channels/followers?broadcaster_id=&first=1   the channel's follower total for the website's goals and
+                                            Channel numbers (flavrpromo/counts.py, every 6 h per account; an app
+                                            token gets the total only, never who follows)
   GET  helix/clips?broadcaster_id=&started_at=&ended_at=   the week's most-watched clips for the website's "Top
                                             clips this week" (flavrpromo/clips.py, every 6 h per person, Sen 2026-12-16)
 
@@ -227,6 +230,14 @@ class Twitch:
                         "views": int(c.get("view_count") or 0), "at": at, "length": float(c.get("duration") or 0),
                         "thumb": str(c.get("thumbnail_url") or ""), "by": str(c.get("creator_name") or "")})
         return sorted(out, key=lambda c: -c["views"])
+
+    async def follower_total(self, platform_id: str) -> int:
+        """How many people follow the channel: Helix /channels/followers?broadcaster_id=&first=1 (documented Get
+        Channel Followers, 1 call). With the bot's app token Twitch answers only "total" (no list of followers),
+        which is all the website needs. Called by flavrpromo/counts.py ``refresh`` (watcher.run_schedules, every
+        SCHEDULE_EVERY). Raises on an HTTP error; "total" missing = 0."""
+        data = await self._get("/channels/followers", [("broadcaster_id", platform_id), ("first", "1")])
+        return max(0, int(data.get("total") or 0))
 
     async def recent_uploads(self, platform_id: str, since: float) -> List[Dict[str, Any]]:
         """Uploads and highlights (not past broadcasts) published since ``since``, for the reviews'
