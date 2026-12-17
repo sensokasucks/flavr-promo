@@ -226,10 +226,12 @@ whole dict); `EditApplier._facts` checks every field again (`sitelink.FACT_LIMIT
 `sitedata.FACT_LIMITS`) and keeps it as JSON in `people.facts`; the push sends it back as talent `facts` ({} until
 the first save). Same people as any `talent_update` (and the talent's email sign-in).
 
-**How the hosts refer to someone (Sen 2026-12-15).** The Fact file also carries `pronoun`: `she`, `he`, `they` or
+**How the hosts refer to someone (Sen 2026-12-15).** The Fact file also carries `pronoun`: `she`, `he`, `they`, a
+mix of them in that order joined by `/` (`she/they`; Sen 2026-12-16, the website's tick boxes) or
 empty (`sitelink.PRONOUNS`), picked by the talent on the website's My page and never shown publicly. Screen names
 don't tell the AI hosts whether someone is a he or a she, so `kobold.pronoun_note` adds one sentence to every
 KoboldCpp request: "How to refer to people: Lulu is she/her; ..." for the people named in that request's facts.
+A mix reads "Lulu is she/her or they/them (either is fine)" (`kobold.pronoun_words`).
 Nobody picked = no sentence, as before. An older website sends the Fact file without the key; it is taken as empty.
 
 ## Uploads, series and premieres (Sen 2026-12-10)

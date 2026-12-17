@@ -319,13 +319,30 @@ def facts_text(f: Dict[str, Any]) -> str:
     return ", ".join(parts) + "."
 
 
-# how each website pick (sitelink.PRONOUNS; people.facts "pronoun") reads in the prompt
+# how each website tick box (sitelink.PRONOUN_PICKS; people.facts "pronoun") reads in the prompt
 PRONOUN_WORDS = {"she": "she/her", "he": "he/him", "they": "they/them"}
+
+
+def pronoun_words(pick: Any) -> str:
+    """The prompt's words for one stored "pronoun" value (sitelink.PRONOUNS): "she" -> "she/her"; a mix
+    (Sen 2026-12-16, the website's tick boxes) "she/they" -> "she/her or they/them (either is fine)"; all
+    three -> "fine with any of she/her, he/him or they/them". "" for an empty or unknown value, so
+    ``pronoun_note`` skips that person. Called only by ``pronoun_note``."""
+    picks = str(pick or "").split("/")
+    if not all(p in PRONOUN_WORDS for p in picks) or len(set(picks)) != len(picks):
+        return ""
+    words = [PRONOUN_WORDS[p] for p in picks]
+    if len(words) == 1:
+        return words[0]
+    if len(words) == 2:
+        return f"{words[0]} or {words[1]} (either is fine)"
+    return "fine with any of " + ", ".join(words[:-1]) + " or " + words[-1]
 
 
 def pronoun_note(store: Any, facts: str) -> str:
     """One more sentence for a facts sentence: how to refer to the streamers it names, e.g. " How to refer to
-    people: Lulu is she/her; Rex is he/him. For anyone else use their name or they." ("" when nobody named in
+    people: Lulu is she/her; Rex is he/him or they/them (either is fine). For anyone else use their name or
+    they." (a mix of picks reads through ``pronoun_words``; "" when nobody named in
     ``facts`` has picked one). Sen 2026-12-15: screen names don't tell the AI host whether someone is a he or a
     she, so each talent may say on the website's My page (Fact file "pronoun", sitelink.FACT_LIMITS). Read from
     the master list (store.everyone: people.facts JSON); a name counts when it stands in ``facts`` as written.
@@ -341,8 +358,9 @@ def pronoun_note(store: Any, facts: str) -> str:
                 pick = (json.loads(p.get("facts") or "{}") or {}).get("pronoun", "")
             except (TypeError, ValueError):
                 continue
-            if name and pick in PRONOUN_WORDS and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", facts):
-                found.append(f"{name} is {PRONOUN_WORDS[pick]}")
+            words = pronoun_words(pick)
+            if name and words and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", facts):
+                found.append(f"{name} is {words}")
     except Exception:           # the hosts' lines must never fail over this
         return ""
     if not found:

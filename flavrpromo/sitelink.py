@@ -66,7 +66,7 @@ Who may make which change (``EditApplier.check``), the same rules as the website
   group_update                 the owner (OWNER_ID), or Manage Server in the group's server
                                (title, blurb, colour, discord, mascot_name, mascot_lines, mascot_picture, scheme)
   talent_update (name, tagline, bio, x_handle, x_feed, links, signoffs, facts = the Fact file, FACT_LIMITS,
-  with "pronoun" = how the hosts refer to the talent, PRONOUNS;
+  with "pronoun" = how the hosts refer to the talent, PRONOUNS (one pick or a mix like "she/they");
                 end_wait = minutes offline before their stream ends, 0 = the bot's END_GRACE_MIN),
   promo_add / promo_update / promo_remove   the owner, the talent themselves
                                (people.discord_user), or Manage Server in a server that follows them
@@ -217,12 +217,17 @@ X_HANDLE_RE = re.compile(r"^[A-Za-z0-9_]{1,15}$")
 # the website's Fact file (feature "facts", Sen 2026-12-12; ``EditApplier._facts``): its keys and their limits in
 # letters. Must stay the same as vtuberhq-site sitedata.FACT_LIMITS / FACT_KEYS (docs/SYNC.md "facts").
 FACT_LIMITS = {"debut": 10, "birthday": 5, "fan_name": 40, "hashtag": 40, "mark": 16,
-               "art_by": 60, "art_url": PROMO_URL_MAX, "rig_by": 60, "rig_url": PROMO_URL_MAX, "pronoun": 4}
+               "art_by": 60, "art_url": PROMO_URL_MAX, "rig_by": 60, "rig_url": PROMO_URL_MAX, "pronoun": 12}
 # "pronoun" (Sen 2026-12-15: "it's just hard for the ai host to guess that going by internet screen names"): how the
 # hosts should refer to the talent, one of PRONOUNS ("" = not said: the hosts then use the name or "they"). The
 # talent picks it on the website's My page; flavrpromo/kobold.py ``pronoun_note`` tells KoboldCpp. Never shown
 # publicly. A website from before this key sends the Fact file without it (FACT_OPTIONAL): taken as "".
-PRONOUNS = ("", "she", "he", "they")       # the same list as vtuberhq-site sitedata.PRONOUNS
+# Sen 2026-12-16: the website's pick became tick boxes "so they can mix/match", so the value is the ticked
+# PRONOUN_PICKS in this fixed order joined by "/" ("she/they", "she/he/they"); one pick reads as before.
+PRONOUN_PICKS = ("she", "he", "they")      # the same boxes as vtuberhq-site sitedata.PRONOUN_PICKS
+# every value the key may hold ("" + each mix, 8 in all); the same list as vtuberhq-site sitedata.PRONOUNS
+PRONOUNS = tuple("/".join(v for n, v in enumerate(PRONOUN_PICKS) if bits >> n & 1)
+                 for bits in range(1 << len(PRONOUN_PICKS)))
 FACT_OPTIONAL = ("pronoun",)
 DEBUT_RE = re.compile(r"^(19[89]\d|20\d\d)-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")
 BIRTHDAY_RE = re.compile(r"^(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$")

@@ -95,7 +95,7 @@ Rules
   `bot.SHARED_FACTS`). In EMAIL_OPS.
   Fact file (Sen 2026-12-12, website feature "facts"): talent_update "facts" = the whole dict, checked by
   `EditApplier._facts` (`sitelink.FACT_LIMITS` = vtuberhq-site `sitedata.FACT_LIMITS`), kept in people.facts, pushed back.
-  Its `pronoun` (she / he / they / "", `sitelink.PRONOUNS`, Sen 2026-12-15) is for the hosts only: `kobold.pronoun_note`
+  Its `pronoun` (she / he / they, a mix like "she/they", or "", `sitelink.PRONOUNS`, Sen 2026-12-15 / 16) is for the hosts only: `kobold.pronoun_note`
   adds it to every KoboldCpp request for the people named; never post or push it anywhere public.
   Top clips of the week (Sen 2026-12-16, website feature "clips", `flavrpromo/clips.py`): the data half asks Twitch's
   Get Clips once per Twitch account with the schedules (`watcher.refresh_schedules`), keeps them in kv `site_clips`;

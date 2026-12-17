@@ -816,13 +816,20 @@ async def test_fact_file_from_the_website():
     assert "Mochi is she/her" in note and "Kuro" not in note
     assert kobold.pronoun_note(s, "3 streams, Mochimochi did 2 shows.") == ""      # only a whole name counts
     assert kobold.pronoun_note(None, "Mochi") == ""
+    # a mix (Sen 2026-12-16, the website's tick boxes): kept as sent, read out as "either is fine"
+    mix = dict(good, pronoun="she/they")
+    await a.apply({"id": 5, "op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "facts": mix}})
+    assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"]["pronoun"] == "she/they"
+    assert "Mochi is she/her or they/them (either is fine)" in kobold.pronoun_note(s, "Mochi did 2 shows.")
+    assert kobold.pronoun_words("she/he/they") == "fine with any of she/her, he/him or they/them"
+    assert kobold.pronoun_words("she/she") == "" == kobold.pronoun_words("she/it") and kobold.pronoun_words("he") == "he/him"
     old = {k: v for k, v in good.items() if k != "pronoun"}
     await a.apply({"id": 4, "op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "facts": old}})
     assert {t["name"]: t for t in build_snapshot(s)["talents"]}["Mochi"]["facts"]["pronoun"] == ""
     good = dict(good, pronoun="")
     for bad in (dict(good, debut="2024-02-30"), dict(good, birthday="13-01"), dict(good, hashtag="two words"),
                 dict(good, art_url="http://plain.example"), dict(good, fan_name="x" * 41), {"debut": ""},
-                dict(good, extra="no"), dict(good, pronoun="it"), "nonsense"):
+                dict(good, extra="no"), dict(good, pronoun="it"), dict(good, pronoun="they/she"), "nonsense"):
         try:
             await a.apply({"id": 2, "op": "talent_update", "by": str(TALENT), "data": {"talent": str(mochi), "facts": bad}})
             raise AssertionError(bad)
