@@ -138,6 +138,8 @@ them back (POST /api/sync/archive/return) with their gallery pictures.
 
 kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
   site_edits_through  int, newest website edit id handled
+  site_edits_answered {edit id: "" saved / why refused}, the newest ANSWERED_KEEP, so a change that comes again
+                      (its ack failed) is answered again instead of saved twice (helper scan 2026-12-17)
   site_promo_ids      {"s-…": merch id}: promos made on the website, so an update, Remove or Hide of one
                       that arrives before the next push still finds its row
   site_status         {"pushed": unix s, "pulled": unix s, "error": "", "talents": n}: for /status
@@ -265,6 +267,10 @@ LIVE_THUMB_EVERY = 1800      # seconds: a live stream's thumbnail is taken again
 # the website kinds of the automatic pictures (vtuberhq-site pictures.AUTO_KINDS + "picture" for the avatar)
 AUTO_KINDS = {"auto_picture": "picture", "thumb": "thumb", "recap": "recap", "board": "board"}
 ARCHIVE_BATCHES = 20         # archive answers per round at most (the website sends 200 of each kind per answer)
+# website changes already handled, by id ("" saved / the refusal), so a change that comes again because its
+# ack never arrived isn't saved twice (SiteLink.tick / _answered). Per bot, like site_edits_through.
+ANSWERED_KEY = "site_edits_answered"
+ANSWERED_KEEP = 2000
 RETURN_BATCH = 100           # wiki versions per send-back request (the website's sync.RETURN_BATCH)
 
 
@@ -1929,18 +1935,33 @@ class SiteLink:
         edits = [e for e in (got.get("edits") if isinstance(got, dict) else None) or []
                  if isinstance(e, dict) and isinstance(e.get("id"), int)]
         done, refused = [], []
+        # Edits handled before but not yet acknowledged (the ack call failed, or the bot stopped between saving
+        # and acking) come again: answer them as before, never save them twice (helper scan 2026-12-17: a
+        # promo was added twice, and a series saved once was then refused as "already there"). kv ANSWERED_KEY.
+        answered = {str(k): v for k, v in (self.store.get(ANSWERED_KEY) or {}).items()}
         for e in sorted(edits, key=lambda e: e["id"]):
+            if str(e["id"]) in answered:
+                before = answered[str(e["id"])]
+                if before:
+                    refused.append({"id": e["id"], "reason": str(before)[:200]})
+                else:
+                    done.append(e["id"])
+                log.info("Website change %s was handled before; answering again without saving it twice", e["id"])
+                continue
             try:
                 await self.applier.apply(e)
+                self._answered(answered, e["id"], "")
                 done.append(e["id"])
                 data = e.get("data") if isinstance(e.get("data"), dict) else {}
                 why = (f" (hides website change {data['hides']})" if "hides" in data else
                        f" (shows website change {data['shows']} again)" if "shows" in data else "")
                 log.info("Website change %s saved: %s by %s%s", e["id"], e.get("op"), e.get("by_name") or e.get("by"), why)
             except Refused as why:
+                self._answered(answered, e["id"], str(why)[:200] or "refused")
                 refused.append({"id": e["id"], "reason": str(why)[:200]})
                 log.info("Website change %s refused (%s): %s", e["id"], e.get("op"), why)
             except Exception as err:            # a bug here must not block every later change
+                # not remembered: a bug fixed by an update may save it next time
                 refused.append({"id": e["id"], "reason": "the bot couldn't save it"})
                 log.exception("Website change %s failed: %s", e["id"], err)
         forgotten = self._forget(got.get("forget") if isinstance(got, dict) else None)
@@ -1981,6 +2002,15 @@ class SiteLink:
             status["pushed"] = self._last_push
         self.store.put("site_status", status)
         return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    def _answered(self, answered: Dict[str, str], edit_id: int, reason: str) -> None:
+        """Remember that website change ``edit_id`` was handled ("" = saved, else why it was refused), at once,
+        before the ack: kv ANSWERED_KEY keeps the newest ANSWERED_KEEP. Called by ``tick`` only."""
+        answered[str(edit_id)] = reason
+        if len(answered) > ANSWERED_KEEP:
+            for k in sorted(answered, key=int)[:len(answered) - ANSWERED_KEEP]:
+                del answered[k]
+        self.store.put(ANSWERED_KEY, answered)
 
     def _note_invites(self, codes: Any) -> None:
         """Keep the invite codes the website's edits answer listed (kv INVITE_CODES_KEY); a website without

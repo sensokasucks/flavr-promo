@@ -32,8 +32,10 @@ Only official, documented platform APIs are used, at a polite pace (Twitch every
 call for up to 100 people, YouTube RSS + one API call every 10 minutes, Kick every 3 minutes).
 The bot needs no privileged Discord intents.
 
-**Settings page:** `http://<this PC>:3871/settings` (home network only, like the other pages): the
-KoboldCpp address, password, creativity and lines per slot with a Test button (saved there, they win
+**Settings page:** `http://<this PC>:3871/settings` (home network only, like the other pages; set
+`SETTINGS_PASSWORD` and the browser asks for it on every settings page, and the pages only answer to
+home-network addresses and refuse changes sent from other websites, `flavrpromo/guard.py`): the
+KoboldCpp address, password (typed again whenever the address changes), creativity and lines per slot with a Test button (saved there, they win
 over `KOBOLD_URL` / `KOBOLD_KEY`), hosts on / off, every host picture with upload and "back to
 built-in", and every host line slot for both hosts as editable text. Linked at the top of it:
 
