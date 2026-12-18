@@ -26,7 +26,7 @@ from pathlib import Path
 import aiohttp
 import discord
 
-from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, host_picker, hosts, link, settings_page, sitelink, tall_page
+from . import article_editor, backup_page, card_page, collab_page, command_forms, config, groups, guard, host_picker, hosts, link, settings_page, sitelink, tall_page
 from .backup import Backups, restore_pending
 from .bot import PromoBot
 from .calendar_post import CalendarPoster
@@ -147,6 +147,9 @@ async def main() -> int:
         server = Server(store)
         server.link_key, server.data_dir = s.link_key, s.data_dir       # /export for the test stack (LINK_KEY)
         server.owner_live = watcher.owner_live
+        # the door check of the pages (flavrpromo/guard.py): PAGE_HOSTS + WEB_ADDRESS, SETTINGS_PASSWORD
+        server.page_hosts = guard.hosts_from(s.web_address, s.page_hosts)
+        server.settings_password = s.settings_password
         bot: PromoBot
 
         async def send(text: str) -> None:

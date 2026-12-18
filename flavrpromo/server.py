@@ -19,7 +19,9 @@ FlaVR Promo's little web server on the home network (port LISTEN_PORT, default 3
                    change the live bot.
   GET /calendar... the calendar pages, picture, .ics feed and X Article (flavrpromo/web.py)
 
-No password: everything here is public anyway (stream titles and times). Never forward the port on
+The calendar pages, /live.json and /health need no password: they are public anyway (stream titles and
+times). Every request passes flavrpromo/guard.py first (Host must be a home-network address, changes
+only from our own pages, SETTINGS_PASSWORD on the settings pages when set). Never forward the port on
 the router. Before the split (2026-11-20) these pages were served by FlaVR Bot's Stream Core
 listener on 3870; FlaVR Promo has its own port so both stacks can run on the same PC.
 
@@ -40,6 +42,7 @@ from typing import Callable, List, Optional
 
 from aiohttp import web
 
+from . import guard
 from .store import Store
 
 log = logging.getLogger("flavrpromo.server")
@@ -58,11 +61,17 @@ class Server:
         # flavrpromo/__main__.py. An empty key keeps the page off.
         self.link_key = ""
         self.data_dir = ""
+        # the door check (flavrpromo/guard.py): extra Host names (PAGE_HOSTS + WEB_ADDRESS's host) and the
+        # settings pages' password (SETTINGS_PASSWORD, "" = none), set by flavrpromo/__main__.py
+        self.page_hosts: List[str] = []
+        self.settings_password = ""
         self._runner: Optional[web.AppRunner] = None
 
     def app(self) -> web.Application:
         # 10 MB request bodies: the settings page's picture uploads (hosts.MAX_PICTURE 8 MB, flavrpromo/settings_page.py)
-        app = web.Application(client_max_size=10 * 1024 * 1024)
+        app = web.Application(client_max_size=10 * 1024 * 1024,
+                              middlewares=[guard.make_middleware(lambda: self.page_hosts,
+                                                                 lambda: self.settings_password)])
         app.router.add_get("/health", self._health)
         app.router.add_get("/live.json", self._live)
         app.router.add_get("/export", self._export)

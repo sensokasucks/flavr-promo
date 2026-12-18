@@ -94,6 +94,10 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                who, followed people and anyone else; kept as a confirmed hand-made collab
                                (flavrpromo/collabs.py, like /collab add), pushed as "collab_with"
   games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
+  SHARED_TALENT_OPS            (helper scan 2026-12-17) talent_update, talent_picture, talent_link,
+                               talent_email_link, talent_channels and promo_add / update / remove of a talent
+                               MORE than one server follows: only the talent or the owner, never a manager
+                               (``_may_change_shared``, like bot.SHARED_FACTS). A hide / show again still may.
   talent_status                (Sen 2026-12-16, website feature "status", ``_talent_status``) do="state": the
                                talent (or their email sign-in), a manager of one of their servers, the owner;
                                only a manager or the owner takes someone OUT of "graduated" (kv
@@ -181,6 +185,16 @@ EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "tale
              "stream_collab", "talent_channels",
              # --- talent status (thread 2): only do="state" / "independent" from an email sign-in (_talent_status)
              "talent_status")
+# Edits about a streamer's ONE shared record (details, pictures, channels, promos, and which Discord or email
+# account IS the talent): while more than one server follows them, a manager may not make these, only the
+# talent or the owner (EditApplier._may_change_shared, helper scan 2026-12-17). The same list as
+# bot.SHARED_FACTS on Discord (/friend edit, drop, main, x, schedule, promo add / remove) plus the account
+# links, which Discord's /talent link keeps for the owner too. Left with managers: the hides (promo_hide,
+# series_hide, and a talent_update that only puts old values back, "hides" / "shows"), which keep something off the
+# website, and series / stream games / collabs, which have no shared Discord command. Keep in step with
+# EditApplier.apply and bot.SHARED_FACTS.
+SHARED_TALENT_OPS = ("talent_update", "talent_picture", "talent_link", "talent_email_link", "talent_channels",
+                     "promo_add", "promo_update", "promo_remove")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -911,8 +925,10 @@ class EditApplier:
             person = self._person(data.get("talent"))
             await self._may_change_talent(person, uid,
                                           manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
-            if op == "talent_channels":
-                self._may_change_channels(person, uid)
+            # a hide / show again of a website change (vtuberhq-site dashboard.change_hide) only puts saved values back
+            undo = op in ("talent_update", "talent_picture") and ("hides" in data or "shows" in data)
+            if op in SHARED_TALENT_OPS and not undo:
+                self._may_change_shared(person, uid, op)
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -933,16 +949,21 @@ class EditApplier:
         if not await self._manages_any(uid, servers):
             raise Refused("not allowed (Manage Server is needed in one of their servers)")
 
-    def _may_change_channels(self, person: Dict[str, Any], uid: int) -> None:
-        """talent_channels, after ``_may_change_talent``: the talent themselves and the owner always; a manager
-        only while just one server follows them. The same rule as Discord's /friend edit and /friend drop
-        (bot.SHARED_FACTS in ``PromoBot.gate``): a streamer several servers follow has ONE set of channels, so
-        one server's manager mustn't change them for everyone. (Email sign-ins never reach here: their own
-        talent's edits are checked in ``apply``.)"""
+    def _may_change_shared(self, person: Dict[str, Any], uid: int, op: str) -> None:
+        """Every op in SHARED_TALENT_OPS, after ``_may_change_talent``: the talent themselves and the owner always;
+        a manager only while just one server follows them. The same rule as Discord's /friend edit, /friend drop,
+        /friend promo ... (bot.SHARED_FACTS in ``PromoBot.gate``): a streamer several servers follow has ONE
+        name, set of channels, pictures and promos, so one server's manager mustn't change them for
+        everyone. Before the helper scan of 2026-12-17 only talent_channels had this check, and a manager of
+        another server could follow a home talent, link the talent to their OWN Discord account
+        (talent_link), and from then on pass as "the talent" everywhere. The website keeps the same rule on
+        its side (vtuberhq-site auth.Viewer); this is the check home makes again. (Email sign-ins never reach
+        here: their own talent's edits are checked in ``apply``.)"""
         if uid == self.owner_id or (person.get("discord_user") and person["discord_user"] == str(uid)):
             return
         if len(self.store.followers(person["id"])) > 1:
-            raise Refused("they're followed by another server too, so only they or the bot's owner can change their channels")
+            what = "their channels" if op == "talent_channels" else "their shared details"
+            raise Refused(f"they're followed by another server too, so only they or the bot's owner can change {what}")
 
     def _person(self, tid: Any) -> Dict[str, Any]:
         if not isinstance(tid, str) or not tid.isdigit():
