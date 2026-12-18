@@ -67,6 +67,11 @@ cleared afterwards; it is never written to.
 * The container uses the host's network (`network_mode: host`), so the calendar page is at this PC's
   own address, port 3871 (`LISTEN_PORT`). FlaVR Bot can ask `http://<this PC>:3871/live.json` whether
   you're live (its `PROMO_URL` setting).
+* The settings pages (`/settings...`, `/hosts/pick`) can run commands as you and restore backups. Set
+  `SETTINGS_PASSWORD` to make the browser ask for a password there (any user name). The pages only
+  answer to IP addresses, `localhost` and home names (`my-pc`, `my-pc.local`); if you open them by
+  another name (a Tailscale name, say), add it to `PAGE_HOSTS`. `LISTEN_HOST=127.0.0.1` keeps them on
+  this PC only (phones and OBS on other machines then can't reach the calendar page).
 * The database is in the named volume `flavr-promo_flavr-promo-data` (`/data` inside). Redeploys keep it.
 * Backups: every night the data folder is packed into one checked file. Set `BACKUP_PASSPHRASE` and
   `BACKUP_FOLDER`, and see [BACKUP.md](BACKUP.md) for that and for moving to another machine.

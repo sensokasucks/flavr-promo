@@ -80,7 +80,12 @@ services:
       PROMO_ROLE: discord
       DISCORD_TOKEN: ${DISCORD_TOKEN:-}
       OWNER_ID: ${OWNER_ID:-}
+      # LISTEN_HOST 0.0.0.0 = the whole home network, 127.0.0.1 = this PC only; the door check of the pages
+      # (flavrpromo/guard.py): extra names in PAGE_HOSTS, optional SETTINGS_PASSWORD for the settings pages
+      LISTEN_HOST: ${LISTEN_HOST:-0.0.0.0}
       LISTEN_PORT: ${LISTEN_PORT:-3871}
+      PAGE_HOSTS: ${PAGE_HOSTS:-}
+      SETTINGS_PASSWORD: ${SETTINGS_PASSWORD:-}
       WEB_ADDRESS: ${WEB_ADDRESS:-}
       QUIET_HOURS: ${QUIET_HOURS:-3-11}
       CALENDAR_PREVIEW_HOUR: ${CALENDAR_PREVIEW_HOUR:-10}

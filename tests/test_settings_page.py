@@ -40,7 +40,11 @@ async def test_kobold_settings_override_the_environment():
                                                    "action": "save"}, allow_redirects=False)
         assert r.status == 303
         k = poster.kobold
-        assert (k.url, k.key, k.temperature, k.per_slot) == ("http://192.168.1.9:5001", "envpw", 1.2, 6)
+        # a new address drops the saved password (helper scan 2026-12-17: it must never follow the address)
+        assert (k.url, k.key, k.temperature, k.per_slot) == ("http://192.168.1.9:5001", "", 1.2, 6)
+        await c.post("/settings/kobold", data={"url": "192.168.1.9:5001", "key": "envpw"}, allow_redirects=False)
+        await c.post("/settings/kobold", data={"url": "192.168.1.9:5001"}, allow_redirects=False)
+        assert poster.kobold.key == "envpw"                 # the same address keeps it
         page = await (await c.get("/settings")).text()
         assert "envpw" not in page and "(set, leave empty to keep)" in page     # the password is never shown
         await c.post("/settings/kobold", data={"url": "", "clear_key": "1"}, allow_redirects=False)

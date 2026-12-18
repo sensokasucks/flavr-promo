@@ -119,5 +119,11 @@ Rules
   edit `talent_status` = `EditApplier._talent_status` (state / independent / move; a move needs both groups'
   managers, each asked of Discord again). Hiatus / graduated people are in kv `site_talent_status`; the watcher
   skips them (`paused_ids`) everywhere it reads `store.accounts` or loops over people for look-ups.
+- Port 3871's door check (helper scan 2026-12-17, `flavrpromo/guard.py`, middleware in `Server.app`): every request's
+  Host must be a home-network address (or PAGE_HOSTS / WEB_ADDRESS), changes only from our own pages (Origin /
+  Sec-Fetch-Site), and SETTINGS_PASSWORD (optional) guards `guard.PRIVATE` (/settings..., /hosts/...): a new owner-only
+  page goes under one of those. Website edits of a talent several servers follow: only the talent or the owner
+  (`sitelink.SHARED_TALENT_OPS`, keep in step with `bot.SHARED_FACTS`). Background loops catch their own round errors;
+  `link.watch_tasks` DMs the owner when a Discord-side task still dies.
 - Tests: `python -m pytest` (no network). CI runs them on every push.
 - `.bat` files (if any) stay ASCII + CRLF (`.gitattributes`).

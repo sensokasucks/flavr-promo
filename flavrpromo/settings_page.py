@@ -312,6 +312,10 @@ def add_routes(app: web.Application, poster: Any) -> None:
         if url and not url.startswith(("http://", "https://")):
             url = "http://" + url
         new = {"url": url, "key": k["key"]}
+        # A new address never takes the saved password along (helper scan 2026-12-17): otherwise anyone who
+        # could change the address could have it sent to their own server. Type it again for the new one.
+        if url != (k.get("url") or "") and not str(form.get("key") or ""):
+            new["key"] = ""
         if form.get("clear_key"):
             new["key"] = ""
         elif str(form.get("key") or ""):

@@ -108,6 +108,7 @@ from . import collabs, gameinfo, games, host_cards, host_picker, host_webhooks, 
 from .pings import KINDS, Pinger, length
 from .share import X_STYLES
 from . import groups
+from .platforms import handle_ok
 from .store import CURRENT_SERVER, POST_FIELDS, PLATFORMS, Store
 from .watcher import Watcher, main_platform
 
@@ -1165,6 +1166,13 @@ class PromoBot(discord.Client):
             if g is None:
                 return
             handle = handle.strip()
+            # a name that can't be a channel (a space, a slash, a whole link) would make the platform refuse the
+            # watcher's whole batch (flavrpromo/platforms handle_ok, helper scan 2026-12-17)
+            if not handle_ok(platform.value, handle):
+                await inter.response.send_message(
+                    f"`{handle}` doesn't look like a {platform.name} channel name: just the name (letters, numbers, _), "
+                    "or for YouTube @name or the UC... channel id, not a link.", ephemeral=True)
+                return
             # The master list (flavrpromo/store.py): a channel another server already follows belongs to
             # ONE person, so this server follows that person instead of adding the channel twice.
             has = bot.store.account_owner(platform.value, handle)
