@@ -162,6 +162,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
+from .platforms import handle_ok        # what a typed channel name may look like
 from .store import PLATFORMS, Store
 from .watcher import END_WAIT_KEY, END_WAIT_MAX, END_WAIT_MIN    # each talent's own stream-end wait (talent_update "end_wait")
 from .watcher import _vod_links, is_vod_of      # a stream's VOD on every platform (past item "vods", _vods_of)
@@ -1030,6 +1031,8 @@ class EditApplier:
         platform = data.get("platform")
         if not name or not handle or platform not in PLATFORMS:
             raise Refused("not understood")
+        if not handle_ok(platform, handle):         # flavrpromo/platforms handle_ok, like /friend add
+            raise Refused("that isn't a channel name (letters, numbers and _ only; YouTube: @name or UC...)")
         has = self.store.account_owner(platform, handle)
         known = self.store.person_anywhere(name)
         with self.store.as_server(sid):
@@ -1342,6 +1345,8 @@ class EditApplier:
             handle = _text(r.get("handle"), CHANNEL_HANDLE_MAX)
             if not handle:
                 raise Refused("a channel can't be empty")
+            if not handle_ok(r["platform"], handle):
+                raise Refused(f"{handle} isn't a channel name (letters, numbers and _ only; YouTube: @name or UC...)")
             if any(x["platform"] == r["platform"] and x["handle"].lower() == handle.lower() for x in rows):
                 continue                    # the same channel typed twice: once is enough
             rows.append({"id": r.get("id", ""), "platform": r["platform"], "handle": handle})

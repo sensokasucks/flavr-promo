@@ -194,7 +194,12 @@ class Watcher:
         if not checker or not getattr(checker, "ready", True):
             return
         try:
+            # looking up new channels on its own: one bad handle (a platform answering 400 for the whole
+            # batch) must not stop the live checks of everyone already known (helper scan 2026-12-17)
             await self.resolve_missing(platform)
+        except Exception as e:
+            log.warning("%s channel look-up failed: %s", platform.title(), str(e) or type(e).__name__)
+        try:
             paused = paused_ids(self.store)  # on a break / graduated on the website: not checked
             accounts = [a for a in self.store.accounts(platform) if a["platform_id"] and a["person_id"] not in paused]
             self.seen[platform] = await checker.live(accounts) if accounts else {}
@@ -531,8 +536,14 @@ class Watcher:
         return 1
 
     async def run_platform(self, platform: str) -> None:
+        """The one-container bot's check loop for one platform (flavrpromo/__main__.py; the Data container uses
+        link.run_checks). ``check`` keeps the last answer when a platform fails; a failure after that (the
+        merge, e.g. "database is locked") is logged here and the loop goes on (helper scan 2026-12-17)."""
         while True:
-            await self.check(platform)
+            try:
+                await self.check(platform)
+            except Exception:
+                log.exception("%s check round failed; trying again next round", platform.title())
             await asyncio.sleep(self.every.get(platform, 300))
 
     # ── merging ────────────────────────────────────────────────────────

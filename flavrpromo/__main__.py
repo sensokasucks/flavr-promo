@@ -299,6 +299,9 @@ async def main() -> int:
             # two containers: the same four calls, made from the events the Data container queued
             dispatcher = link.Dispatcher(store, on_start, bot.post_change, on_end, bot.on_scheduled)
             tasks.append(asyncio.create_task(after_ready(dispatcher.run), name="events"))
+        # a task that ends with an error is logged and DMs the owner (link.watch_tasks); before the helper
+        # scan of 2026-12-17 a dead one (e.g. the events reader after "database is locked") went unnoticed
+        link.watch_tasks(tasks, send)
         try:
             await bot.start(s.discord_token)
         except discord.LoginFailure:
