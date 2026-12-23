@@ -26,7 +26,10 @@ Channel numbers (flavrpromo/counts.py, Sen 2026-12-16): ``subscriber_counts`` = 
 1 unit per 50 channels, every 6 h. YouTube rounds the number (3 significant figures) and leaves it out when a
 channel hides it.
 
-Videos already known to be over are remembered (``_done``) and never asked about again.
+Videos already known to be over are remembered (``_done``) and never asked about again. Streams seen
+live are remembered too (``_live_ids``) and asked about every check until YouTube itself says they ended,
+whatever the feed says; a feed that fails or takes longer than FEED_TIMEOUT is skipped for that one channel
+(its last ``posted`` kept), never taken as "nothing live" (helper scan 2026-12-17).
 
 Waiting rooms made long ahead (Sen 2026-11-20: Amanda's Nov 22 stream, made Oct 22, never showed):
 the RSS feed lists only the 15 newest videos, so a waiting room drops out of it once the channel
@@ -58,6 +61,7 @@ with a stream, upload or feed sighting in the review's days.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -78,6 +82,7 @@ CHANNEL_ID = re.compile(r"^UC[\w-]{22}$")
 # Only feed videos this new are asked about. Waiting rooms are often made weeks ahead, so this
 # is long; every video is asked about once and remembered (_done) once it's over or an upload.
 FRESH_DAYS = 45
+FEED_TIMEOUT = 20.0            # seconds for one channel's RSS feed; a slow one is skipped this round, not the whole round
 UPLOADS_EVERY = 6 * 3600.0      # per channel: its 50 newest uploads (1 quota unit) to find older waiting rooms
 # the deep check's choices (/setup youtube-check, kv "youtube_deep_check"): label → seconds between
 # runs per channel (0 = off, the default). One run = one search.list = 100 quota units per channel.
@@ -148,6 +153,11 @@ class YouTube:
         self._done: set[str] = set()          # videos known to be over or plain uploads
         self.upcoming: Dict[str, List[Dict[str, Any]]] = {}   # channel id → scheduled streams (for /schedule)
         self._upcoming_ids: Dict[str, str] = {}   # video id → channel id: waiting rooms seen, asked until they start
+        # video id → channel id: streams seen LIVE, asked about every check until YouTube says they ended
+        # (helper scan 2026-12-17: before, a stream was only asked about while the channel's RSS feed listed it,
+        # so one failed or slow feed read made a live stream look over: "was live" card, recap, sign-off, and
+        # ten minutes later a second go-live)
+        self._live_ids: Dict[str, str] = {}
         self._searched: Dict[str, float] = {}     # channel id → last search.list for its upcoming streams
         self._scanned: Dict[str, float] = {}      # channel id → last read of its uploads list
         self.search_every = 0.0                   # the deep check: seconds between runs, 0 = off (DEEP_CHECK)
@@ -192,9 +202,12 @@ class YouTube:
         return out
 
     async def feed(self, channel_id: str) -> List[Dict[str, Any]]:
-        async with self.http.get(FEED + channel_id, headers={"User-Agent": UA}) as r:
+        """The channel's RSS feed (free, no quota). Raises RuntimeError on an HTTP error (YouTube's feeds
+        answer 404 / 500 now and then) so ``live`` can tell "failed" from "nothing new" and keep the last answer."""
+        async with self.http.get(FEED + channel_id, headers={"User-Agent": UA},
+                                 timeout=aiohttp.ClientTimeout(total=FEED_TIMEOUT)) as r:
             if r.status != 200:
-                return []
+                raise RuntimeError(f"HTTP {r.status}")
             return parse_feed(await r.text())
 
     async def newest_uploads(self, channel_id: str) -> List[str]:
@@ -281,7 +294,7 @@ class YouTube:
         now = time.time()
         cutoff = now - FRESH_DAYS * 86400
         followed = {a.get("platform_id") or "" for a in accounts} - {""}
-        self.posted = {}
+        before, self.posted = self.posted, {}
         for a in accounts:
             cid = a.get("platform_id") or ""
             if not cid:
@@ -292,29 +305,37 @@ class YouTube:
                 for v in entries:
                     if v["video_id"] not in self._done and v["published"] >= cutoff:
                         owner_of[v["video_id"]] = cid
-            except aiohttp.ClientError as e:
-                log.info("YouTube feed for %s failed: %s", cid, e)
+            except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as e:
+                # one channel's feed failing (or slow) never stops the round, and keeps its last answer
+                log.info("YouTube feed for %s failed: %s", cid, e or type(e).__name__)
+                if cid in before:
+                    self.posted[cid] = before[cid]
             if now - self._scanned.get(cid, 0.0) >= UPLOADS_EVERY and CHANNEL_ID.match(cid):
                 self._scanned[cid] = now
                 try:
                     for vid in await self.newest_uploads(cid):
                         if vid not in self._done:
                             owner_of.setdefault(vid, cid)
-                except (aiohttp.ClientError, RuntimeError) as e:
-                    log.info("YouTube uploads list for %s failed: %s", cid, e)
+                except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as e:
+                    log.info("YouTube uploads list for %s failed: %s", cid, e or type(e).__name__)
             if self.search_every and now - self._searched.get(cid, 0.0) >= self.search_every:
                 self._searched[cid] = now           # also on failure: a quota problem shouldn't retry every check
                 try:
                     for vid in await self.search_upcoming(cid):
                         if vid not in self._done:
                             owner_of.setdefault(vid, cid)
-                except (aiohttp.ClientError, RuntimeError) as e:
-                    log.info("YouTube search for %s's scheduled streams failed: %s", cid, e)
+                except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as e:
+                    log.info("YouTube search for %s's scheduled streams failed: %s", cid, e or type(e).__name__)
         for vid, cid in list(self._upcoming_ids.items()):
             if cid in followed:
                 owner_of.setdefault(vid, cid)       # a waiting room found earlier, maybe gone from the feed
             else:
                 del self._upcoming_ids[vid]         # nobody follows that channel any more
+        for vid, cid in list(self._live_ids.items()):
+            if cid in followed:
+                owner_of.setdefault(vid, cid)       # live last time: asked until YouTube says it ended
+            else:
+                del self._live_ids[vid]
         out: Dict[str, Live] = {}
         upcoming: Dict[str, List[Dict[str, Any]]] = {}
         self.new_uploads = {}
@@ -326,6 +347,7 @@ class YouTube:
             for vid in part:
                 if vid not in answered:
                     self._upcoming_ids.pop(vid, None)   # deleted or made private
+                    self._live_ids.pop(vid, None)
             for v in data.get("items") or []:
                 vid = str(v.get("id") or "")
                 sn = v.get("snippet") or {}
@@ -334,10 +356,13 @@ class YouTube:
                 cid = owner_of.get(vid, "")
                 if state != "upcoming":
                     self._upcoming_ids.pop(vid, None)
+                if state != "live":
+                    self._live_ids.pop(vid, None)
                 up = upload_info(v, now)
                 if up:
                     self.new_uploads.setdefault(cid, []).append(up)
                 if state == "live":
+                    self._live_ids[vid] = cid
                     out[cid] = {"title": str(sn.get("title") or ""), "game": "",
                                 "viewers": int(ld.get("concurrentViewers") or 0),
                                 "started_at": iso_ts(str(ld.get("actualStartTime") or "")),

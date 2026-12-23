@@ -122,19 +122,27 @@ def snapshot(store: Store, watcher: Watcher) -> None:
 async def run_checks(store: Store, watcher: Watcher, platform: str) -> None:
     """The Data side's check loop for one platform (in place of Watcher.run_platform): the same check
     every ``watcher.every[platform]`` seconds, plus the state written out after each, and the YouTube
-    deep-check setting re-read first (the Discord side's /setup youtube-check saves it)."""
+    deep-check setting re-read first (the Discord side's /setup youtube-check saves it). A failed round (e.g.
+    "database is locked" while the other container writes) is logged and the loop goes on (helper scan
+    2026-12-17: one error used to stop this platform's checks until a restart)."""
     while True:
-        if platform == "youtube" and platform in watcher.checkers:
-            watcher.checkers[platform].search_every = DEEP_CHECK.get(str(store.get("youtube_deep_check") or "off"), 0.0)
-        await watcher.check(platform)
-        snapshot(store, watcher)
+        try:
+            if platform == "youtube" and platform in watcher.checkers:
+                watcher.checkers[platform].search_every = DEEP_CHECK.get(str(store.get("youtube_deep_check") or "off"), 0.0)
+            await watcher.check(platform)
+            snapshot(store, watcher)
+        except Exception:
+            log.exception("%s check round failed; trying again next round", platform.title())
         await asyncio.sleep(watcher.every.get(platform, 300))
 
 
 async def heartbeat(store: Store, clock: Callable[[], float] = time.time) -> None:
     """The Data side's "I'm alive" mark, kv "data_heartbeat" (unix s), every HEARTBEAT seconds."""
     while True:
-        store.put("data_heartbeat", clock())
+        try:
+            store.put("data_heartbeat", clock())
+        except Exception:                   # a busy database: the next beat tries again (the health check allows 2.5 min)
+            log.exception("heartbeat failed")
         await asyncio.sleep(HEARTBEAT)
 
 
@@ -165,11 +173,15 @@ class JobWorker:
         start = self.clock()
         cleaned = 0.0
         while True:
-            if self.clock() - cleaned > 3600:           # hourly: forget old answers, fail what a dead run left behind
-                self.store.job_clean(self.clock() - JOB_KEEP, stuck_before=start)
-                cleaned = self.clock()
-            if not await self.once():
-                await asyncio.sleep(JOB_POLL)
+            try:
+                if self.clock() - cleaned > 3600:       # hourly: forget old answers, fail what a dead run left behind
+                    self.store.job_clean(self.clock() - JOB_KEEP, stuck_before=start)
+                    cleaned = self.clock()
+                if await self.once():
+                    continue
+            except Exception:                       # e.g. "database is locked": log, wait, go on (helper scan 2026-12-17)
+                log.exception("jobs round failed; trying again")
+            await asyncio.sleep(JOB_POLL)
 
 
 # ── Discord side ─────────────────────────────────────────────────────────
@@ -364,9 +376,45 @@ class Dispatcher:
                 done += 1
 
     async def run(self) -> None:
+        """Background task of the Discord container (flavrpromo/__main__.py). One failed look at the outbox
+        (e.g. "database is locked") is logged and tried again; before the helper scan of 2026-12-17 it ended
+        this task and no go-live card was posted again until a restart."""
         while True:
-            await self.once()
+            try:
+                await self.once()
+            except Exception:
+                log.exception("outbox round failed; trying again")
             await asyncio.sleep(POLL)
+
+
+def watch_tasks(tasks: List["asyncio.Task[Any]"], tell: Callable[[str], Awaitable[None]]) -> None:
+    """Never let a background task die quietly (helper scan 2026-12-17). Called by flavrpromo/__main__.py for
+    the Discord container's tasks (calendar, community, website, events ...): when one ends with an error,
+    it is logged and the owner gets a DM (``tell`` = bot.dm_owner) saying which part stopped and that a
+    restart of the stack brings it back. The loops themselves catch their own round errors; this is for
+    anything that still gets through. Cancelled tasks (a normal shutdown) say nothing."""
+
+    def done(task: "asyncio.Task[Any]") -> None:
+        if task.cancelled() or task.exception() is None:
+            return
+        err = task.exception()
+        log.error("The %s task stopped: %r", task.get_name(), err)
+
+        async def dm() -> None:
+            try:
+                await tell(f"⚠️ FlaVR Promo's **{task.get_name()}** part stopped after an error "
+                           f"({type(err).__name__}). Restart the stack in Portainer to bring it back; "
+                           "the log has the details.")
+            except Exception:
+                log.exception("couldn't DM the owner about the stopped %s task", task.get_name())
+
+        try:
+            asyncio.get_running_loop().create_task(dm())
+        except RuntimeError:                # the loop is closing: the log line is all we can do
+            pass
+
+    for t in tasks:
+        t.add_done_callback(done)
 
 
 # ── start-up and health ──────────────────────────────────────────────────

@@ -399,7 +399,14 @@ async def test_pictures_from_the_website():
     s, mochi, kuro = world()
     a = EditApplier(s, OWNER, manages_other_only)
     await a.apply({"op": "talent_picture", "by": str(TALENT), "data": {"talent": str(mochi), "kind": "picture", "name": NAME_A}})
-    await a.apply({"op": "talent_picture", "by": str(MANAGER),
+    # Mochi is followed by two servers: their pictures are shared, so a manager may not (helper scan 2026-12-17)
+    try:
+        await a.apply({"op": "talent_picture", "by": str(MANAGER),
+                       "data": {"talent": str(mochi), "kind": "schedule", "name": NAME_B, "until": 1765000000}})
+        raise AssertionError("a manager changed a shared talent's picture")
+    except Refused as r:
+        assert "another server" in str(r)
+    await a.apply({"op": "talent_picture", "by": str(OWNER),
                    "data": {"talent": str(mochi), "kind": "schedule", "name": NAME_B, "until": 1765000000}})
     t = next(t for t in build_snapshot(s)["talents"] if t["name"] == "Mochi")
     assert (t["picture"], t["schedule_picture"], t["schedule_until"], t["banner"]) == (NAME_A, NAME_B, 1765000000, "")

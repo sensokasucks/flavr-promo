@@ -1,7 +1,8 @@
 """
 The calendar on the home network, served by FlaVR Promo's little web server
 (flavrpromo/server.py, port LISTEN_PORT, default 3871). No password: these pages only show
-what is public anyway (stream titles and times). Never forward the port on the router.
+what is public anyway (stream titles and times); flavrpromo/guard.py still checks the Host of every
+request (SETTINGS_PASSWORD is only for the settings pages). Never forward the port on the router.
 
   GET /calendar                  this week's board as a live page (reloads every 5 minutes). Also
                                  the OBS Browser Source: 1600 x 900, ?group=friends for the friends

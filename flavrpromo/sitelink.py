@@ -94,6 +94,10 @@ Who may make which change (``EditApplier.check``), the same rules as the website
                                who, followed people and anyone else; kept as a confirmed hand-made collab
                                (flavrpromo/collabs.py, like /collab add), pushed as "collab_with"
   games_recheck                ONLY the owner: look up every game without a cover again (kv RECHECK_KEY)
+  SHARED_TALENT_OPS            (helper scan 2026-12-17) talent_update, talent_picture, talent_link,
+                               talent_email_link, talent_channels and promo_add / update / remove of a talent
+                               MORE than one server follows: only the talent or the owner, never a manager
+                               (``_may_change_shared``, like bot.SHARED_FACTS). A hide / show again still may.
   talent_status                (Sen 2026-12-16, website feature "status", ``_talent_status``) do="state": the
                                talent (or their email sign-in), a manager of one of their servers, the owner;
                                only a manager or the owner takes someone OUT of "graduated" (kv
@@ -134,6 +138,8 @@ them back (POST /api/sync/archive/return) with their gallery pictures.
 
 kv keys (all "site_", in store.SHARED_KEYS: one value for the whole bot):
   site_edits_through  int, newest website edit id handled
+  site_edits_answered {edit id: "" saved / why refused}, the newest ANSWERED_KEEP, so a change that comes again
+                      (its ack failed) is answered again instead of saved twice (helper scan 2026-12-17)
   site_promo_ids      {"s-…": merch id}: promos made on the website, so an update, Remove or Hide of one
                       that arrives before the next push still finds its row
   site_status         {"pushed": unix s, "pulled": unix s, "error": "", "talents": n}: for /status
@@ -158,6 +164,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from . import groups
+from .platforms import handle_ok        # what a typed channel name may look like
 from .store import PLATFORMS, Store
 from .watcher import END_WAIT_KEY, END_WAIT_MAX, END_WAIT_MIN    # each talent's own stream-end wait (talent_update "end_wait")
 from .watcher import _vod_links, is_vod_of      # a stream's VOD on every platform (past item "vods", _vods_of)
@@ -181,6 +188,16 @@ EMAIL_OPS = ("talent_update", "promo_add", "promo_update", "promo_remove", "tale
              "stream_collab", "talent_channels",
              # --- talent status (thread 2): only do="state" / "independent" from an email sign-in (_talent_status)
              "talent_status")
+# Edits about a streamer's ONE shared record (details, pictures, channels, promos, and which Discord or email
+# account IS the talent): while more than one server follows them, a manager may not make these, only the
+# talent or the owner (EditApplier._may_change_shared, helper scan 2026-12-17). The same list as
+# bot.SHARED_FACTS on Discord (/friend edit, drop, main, x, schedule, promo add / remove) plus the account
+# links, which Discord's /talent link keeps for the owner too. Left with managers: the hides (promo_hide,
+# series_hide, and a talent_update that only puts old values back, "hides" / "shows"), which keep something off the
+# website, and series / stream games / collabs, which have no shared Discord command. Keep in step with
+# EditApplier.apply and bot.SHARED_FACTS.
+SHARED_TALENT_OPS = ("talent_update", "talent_picture", "talent_link", "talent_email_link", "talent_channels",
+                     "promo_add", "promo_update", "promo_remove")
 PROMO_ID_RE = re.compile(r"^([0-9]{1,12}|s-[0-9a-f]{10})$")      # the bot's merch.id, or one the website made
 # the website's limits (vtuberhq/sitedata.py); this side uses the bot's own where they are tighter
 NAME_MAX, TAGLINE_MAX, BIO_MAX = 60, 80, 300
@@ -250,6 +267,10 @@ LIVE_THUMB_EVERY = 1800      # seconds: a live stream's thumbnail is taken again
 # the website kinds of the automatic pictures (vtuberhq-site pictures.AUTO_KINDS + "picture" for the avatar)
 AUTO_KINDS = {"auto_picture": "picture", "thumb": "thumb", "recap": "recap", "board": "board"}
 ARCHIVE_BATCHES = 20         # archive answers per round at most (the website sends 200 of each kind per answer)
+# website changes already handled, by id ("" saved / the refusal), so a change that comes again because its
+# ack never arrived isn't saved twice (SiteLink.tick / _answered). Per bot, like site_edits_through.
+ANSWERED_KEY = "site_edits_answered"
+ANSWERED_KEEP = 2000
 RETURN_BATCH = 100           # wiki versions per send-back request (the website's sync.RETURN_BATCH)
 
 
@@ -911,8 +932,10 @@ class EditApplier:
             person = self._person(data.get("talent"))
             await self._may_change_talent(person, uid,
                                           manager_only=op in ("promo_hide", "talent_link", "talent_email_link"))
-            if op == "talent_channels":
-                self._may_change_channels(person, uid)
+            # a hide / show again of a website change (vtuberhq-site dashboard.change_hide) only puts saved values back
+            undo = op in ("talent_update", "talent_picture") and ("hides" in data or "shows" in data)
+            if op in SHARED_TALENT_OPS and not undo:
+                self._may_change_shared(person, uid, op)
             await getattr(self, "_" + op)(person, data, uid)
         else:
             raise Refused("not understood")
@@ -933,16 +956,21 @@ class EditApplier:
         if not await self._manages_any(uid, servers):
             raise Refused("not allowed (Manage Server is needed in one of their servers)")
 
-    def _may_change_channels(self, person: Dict[str, Any], uid: int) -> None:
-        """talent_channels, after ``_may_change_talent``: the talent themselves and the owner always; a manager
-        only while just one server follows them. The same rule as Discord's /friend edit and /friend drop
-        (bot.SHARED_FACTS in ``PromoBot.gate``): a streamer several servers follow has ONE set of channels, so
-        one server's manager mustn't change them for everyone. (Email sign-ins never reach here: their own
-        talent's edits are checked in ``apply``.)"""
+    def _may_change_shared(self, person: Dict[str, Any], uid: int, op: str) -> None:
+        """Every op in SHARED_TALENT_OPS, after ``_may_change_talent``: the talent themselves and the owner always;
+        a manager only while just one server follows them. The same rule as Discord's /friend edit, /friend drop,
+        /friend promo ... (bot.SHARED_FACTS in ``PromoBot.gate``): a streamer several servers follow has ONE
+        name, set of channels, pictures and promos, so one server's manager mustn't change them for
+        everyone. Before the helper scan of 2026-12-17 only talent_channels had this check, and a manager of
+        another server could follow a home talent, link the talent to their OWN Discord account
+        (talent_link), and from then on pass as "the talent" everywhere. The website keeps the same rule on
+        its side (vtuberhq-site auth.Viewer); this is the check home makes again. (Email sign-ins never reach
+        here: their own talent's edits are checked in ``apply``.)"""
         if uid == self.owner_id or (person.get("discord_user") and person["discord_user"] == str(uid)):
             return
         if len(self.store.followers(person["id"])) > 1:
-            raise Refused("they're followed by another server too, so only they or the bot's owner can change their channels")
+            what = "their channels" if op == "talent_channels" else "their shared details"
+            raise Refused(f"they're followed by another server too, so only they or the bot's owner can change {what}")
 
     def _person(self, tid: Any) -> Dict[str, Any]:
         if not isinstance(tid, str) or not tid.isdigit():
@@ -1009,6 +1037,8 @@ class EditApplier:
         platform = data.get("platform")
         if not name or not handle or platform not in PLATFORMS:
             raise Refused("not understood")
+        if not handle_ok(platform, handle):         # flavrpromo/platforms handle_ok, like /friend add
+            raise Refused("that isn't a channel name (letters, numbers and _ only; YouTube: @name or UC...)")
         has = self.store.account_owner(platform, handle)
         known = self.store.person_anywhere(name)
         with self.store.as_server(sid):
@@ -1321,6 +1351,8 @@ class EditApplier:
             handle = _text(r.get("handle"), CHANNEL_HANDLE_MAX)
             if not handle:
                 raise Refused("a channel can't be empty")
+            if not handle_ok(r["platform"], handle):
+                raise Refused(f"{handle} isn't a channel name (letters, numbers and _ only; YouTube: @name or UC...)")
             if any(x["platform"] == r["platform"] and x["handle"].lower() == handle.lower() for x in rows):
                 continue                    # the same channel typed twice: once is enough
             rows.append({"id": r.get("id", ""), "platform": r["platform"], "handle": handle})
@@ -1903,18 +1935,33 @@ class SiteLink:
         edits = [e for e in (got.get("edits") if isinstance(got, dict) else None) or []
                  if isinstance(e, dict) and isinstance(e.get("id"), int)]
         done, refused = [], []
+        # Edits handled before but not yet acknowledged (the ack call failed, or the bot stopped between saving
+        # and acking) come again: answer them as before, never save them twice (helper scan 2026-12-17: a
+        # promo was added twice, and a series saved once was then refused as "already there"). kv ANSWERED_KEY.
+        answered = {str(k): v for k, v in (self.store.get(ANSWERED_KEY) or {}).items()}
         for e in sorted(edits, key=lambda e: e["id"]):
+            if str(e["id"]) in answered:
+                before = answered[str(e["id"])]
+                if before:
+                    refused.append({"id": e["id"], "reason": str(before)[:200]})
+                else:
+                    done.append(e["id"])
+                log.info("Website change %s was handled before; answering again without saving it twice", e["id"])
+                continue
             try:
                 await self.applier.apply(e)
+                self._answered(answered, e["id"], "")
                 done.append(e["id"])
                 data = e.get("data") if isinstance(e.get("data"), dict) else {}
                 why = (f" (hides website change {data['hides']})" if "hides" in data else
                        f" (shows website change {data['shows']} again)" if "shows" in data else "")
                 log.info("Website change %s saved: %s by %s%s", e["id"], e.get("op"), e.get("by_name") or e.get("by"), why)
             except Refused as why:
+                self._answered(answered, e["id"], str(why)[:200] or "refused")
                 refused.append({"id": e["id"], "reason": str(why)[:200]})
                 log.info("Website change %s refused (%s): %s", e["id"], e.get("op"), why)
             except Exception as err:            # a bug here must not block every later change
+                # not remembered: a bug fixed by an update may save it next time
                 refused.append({"id": e["id"], "reason": "the bot couldn't save it"})
                 log.exception("Website change %s failed: %s", e["id"], err)
         forgotten = self._forget(got.get("forget") if isinstance(got, dict) else None)
@@ -1955,6 +2002,15 @@ class SiteLink:
             status["pushed"] = self._last_push
         self.store.put("site_status", status)
         return {"done": len(done), "refused": len(refused), "pushed": pushed}
+
+    def _answered(self, answered: Dict[str, str], edit_id: int, reason: str) -> None:
+        """Remember that website change ``edit_id`` was handled ("" = saved, else why it was refused), at once,
+        before the ack: kv ANSWERED_KEY keeps the newest ANSWERED_KEEP. Called by ``tick`` only."""
+        answered[str(edit_id)] = reason
+        if len(answered) > ANSWERED_KEEP:
+            for k in sorted(answered, key=int)[:len(answered) - ANSWERED_KEEP]:
+                del answered[k]
+        self.store.put(ANSWERED_KEY, answered)
 
     def _note_invites(self, codes: Any) -> None:
         """Keep the invite codes the website's edits answer listed (kv INVITE_CODES_KEY); a website without

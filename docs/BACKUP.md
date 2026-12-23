@@ -76,8 +76,9 @@ database again.
 The restart relies on the stack's `restart: unless-stopped`. If the page says the bot hasn't come
 back, start the container in Portainer; the restore runs when it starts.
 
-There is no password on these pages (home network only, like the rest of port 3871), so anyone on
-your home network could restore an old backup. Never forward port 3871.
+These pages have no password unless you set `SETTINGS_PASSWORD` (then the browser asks for it on every
+settings page); without it anyone on your home network could restore an old backup. Other websites
+can't use them either way (flavrpromo/guard.py). Never forward port 3871.
 
 ## 5. Moving day (new hardware, or after a wipe)
 

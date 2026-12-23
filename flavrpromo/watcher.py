@@ -154,6 +154,7 @@ class Watcher:
         self.checkers = {k: c for k, c in checkers.items() if c is not None}
         self.every = every
         self.last_filled = 0        # sessions the last backfill added a missed platform to (/calendar refresh says so)
+        self._backfill_lock = asyncio.Lock()    # one backfill at a time (``backfill``)
         self.clock = clock
         # platform → {platform_id: Live}: the newest answer of each platform
         self.seen: Dict[str, Dict[str, Dict[str, Any]]] = {p: {} for p in PLATFORMS}
@@ -194,7 +195,12 @@ class Watcher:
         if not checker or not getattr(checker, "ready", True):
             return
         try:
+            # looking up new channels on its own: one bad handle (a platform answering 400 for the whole
+            # batch) must not stop the live checks of everyone already known (helper scan 2026-12-17)
             await self.resolve_missing(platform)
+        except Exception as e:
+            log.warning("%s channel look-up failed: %s", platform.title(), str(e) or type(e).__name__)
+        try:
             paused = paused_ids(self.store)  # on a break / graduated on the website: not checked
             accounts = [a for a in self.store.accounts(platform) if a["platform_id"] and a["person_id"] not in paused]
             self.seen[platform] = await checker.live(accounts) if accounts else {}
@@ -388,6 +394,15 @@ class Watcher:
 
     async def backfill(self, start: float, end: float, everyone: bool = False,
                        only: Optional[set] = None) -> int:
+        """``_backfill`` one at a time (helper scan 2026-12-17). Callers: the calendar's ensure_backfill (through
+        link.RemoteWatcher → the Data side's jobs in two containers), /calendar refresh and ``run_kick_vods``.
+        Two fills of the same week at once both read "no session there yet" before either saved, so a past
+        stream was saved twice; the second now waits and then sees the first one's sessions."""
+        async with self._backfill_lock:
+            return await self._backfill(start, end, everyone, only)
+
+    async def _backfill(self, start: float, end: float, everyone: bool = False,
+                        only: Optional[set] = None) -> int:
         """Fill [start, end) (unix s) with finished streams from the platforms' own lists; returns how
         many sessions were added. The same person on two platforms within BACKFILL_MERGE (or
         overlapping) = one multistream session. Anything that overlaps a session the bot already has
@@ -531,8 +546,14 @@ class Watcher:
         return 1
 
     async def run_platform(self, platform: str) -> None:
+        """The one-container bot's check loop for one platform (flavrpromo/__main__.py; the Data container uses
+        link.run_checks). ``check`` keeps the last answer when a platform fails; a failure after that (the
+        merge, e.g. "database is locked") is logged here and the loop goes on (helper scan 2026-12-17)."""
         while True:
-            await self.check(platform)
+            try:
+                await self.check(platform)
+            except Exception:
+                log.exception("%s check round failed; trying again next round", platform.title())
             await asyncio.sleep(self.every.get(platform, 300))
 
     # ── merging ────────────────────────────────────────────────────────

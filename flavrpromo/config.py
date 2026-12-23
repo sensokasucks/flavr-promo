@@ -60,7 +60,12 @@ class Settings:
     guild_id: int = 0                   # optional: register slash commands on this server at once
     # This bot's little web server (calendar pages, OBS source, .ics feed, /health). Its own port, so
     # it can run on the same PC as FlaVR Bot (3870): both stacks use host networking.
-    listen_host: str = "0.0.0.0"        # home network only: never forward this port on the router
+    listen_host: str = "0.0.0.0"        # home network only: never forward this port on the router. 127.0.0.1 = this
+                                        # PC only (phones / OBS on other machines then can't reach the pages)
+    # The door check of the pages (flavrpromo/guard.py, helper scan 2026-12-17):
+    page_hosts: str = ""                # PAGE_HOSTS: extra names the pages answer to, comma separated (IP addresses,
+                                        # localhost, dotless home names and the WEB_ADDRESS host always work)
+    settings_password: str = ""         # SETTINGS_PASSWORD: when set, /settings... and /hosts/... ask for it
     listen_port: int = 3871
     web_address: str = ""               # how phones / PCs at home reach this bot's pages ("" = found by itself)
     # Platform look-ups for the go-live watcher (official APIs only)
@@ -144,6 +149,8 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
         guild_id=_int(env, "GUILD_ID", 0),
         listen_host=g("LISTEN_HOST", "0.0.0.0"),
         listen_port=_int(env, "LISTEN_PORT", 3871),
+        page_hosts=g("PAGE_HOSTS"),
+        settings_password=str(env.get("SETTINGS_PASSWORD", "") or ""),     # not stripped, like BACKUP_PASSPHRASE
         web_address=g("WEB_ADDRESS").rstrip("/"),
         twitch_client_id=g("TWITCH_CLIENT_ID"),
         twitch_client_secret=g("TWITCH_CLIENT_SECRET"),
@@ -192,6 +199,7 @@ def load(env: Optional[Mapping[str, str]] = None) -> Settings:
 # by docker-compose.yml itself, not by the owner, so it isn't a stack setting either.
 ENV_NAMES = (
     "DISCORD_TOKEN", "OWNER_ID", "GUILD_ID", "LISTEN_HOST", "LISTEN_PORT", "WEB_ADDRESS",
+    "PAGE_HOSTS", "SETTINGS_PASSWORD",
     "TWITCH_CLIENT_ID", "TWITCH_CLIENT_SECRET", "YOUTUBE_API_KEY", "KICK_CLIENT_ID", "KICK_CLIENT_SECRET",
     "TWITCH_EVERY_SEC", "YOUTUBE_EVERY_SEC", "KICK_EVERY_SEC",
     "KICK_VODS", "KICK_VODS_EVERY_H", "KICK_VOD_MIN_MIN", "END_GRACE_MIN", "TZ", "QUIET_HOURS",
